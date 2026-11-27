@@ -33,6 +33,7 @@ function printHelp() {
 Usage:
   lucid [options]
   lucid bg ["<prompt>"]         Start a background task or list live background sessions
+  lucid pocket --help          Start a private ACP chat bridge
   lucid bg stop <id|all>        Stop one or all background sessions
 
 Options:
@@ -155,6 +156,11 @@ async function runBgPrompt(opts) {
 let activeApp = null;
 
 async function main() {
+  if (process.argv[2] === "pocket") {
+    const { runPocketBridge } = await import("../src/acp/pocket_cli.mjs");
+    await runPocketBridge(process.argv.slice(3));
+    return;
+  }
   const opts = parseCliArgs(process.argv.slice(2));
 
   if (opts.internalHost) {
