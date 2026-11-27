@@ -27,7 +27,7 @@ for await (const line of lines) {
     const option=m.result.outcome.optionId;
     message(`Decision: ${option}. Which fixture should I use?`);
     update({sessionUpdate:"agent_message_chunk",content:{type:"image",mimeType:"image/png",
-      data:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z3hEAAAAASUVORK5CYII="}});
+      data:"iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGNwmfkfCBiAGMgCAEJ2CbOC0JEYAAAAAElFTkSuQmCC"}});
     send({id:pending,result:{stopReason:"end_turn"}});
     pending=undefined;
   }
