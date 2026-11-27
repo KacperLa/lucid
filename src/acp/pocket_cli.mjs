@@ -23,14 +23,7 @@ export async function runPocketBridge(argv) {
   if ((launch.args || []).some((a) => /(?:skip-permissions|full-access|auto-approve|no-sandbox|yolo)/i.test(a))) {
     throw new Error("Refusing to launch the Pocket bridge with a permission bypass");
   }
-  const token = crypto.randomBytes(32).toString("hex");
-  const file = path.resolve(values["token-file"]);
-  const root = fs.lstatSync(path.dirname(file));
-  if (!root.isDirectory() || root.isSymbolicLink() ||
-      (typeof process.getuid === "function" && root.uid !== process.getuid()) || (root.mode & 0o077) !== 0) {
-    throw new Error("Token file requires a private, owned directory (chmod 700)");
-  }
-  fs.writeFileSync(file, token + "\n", { mode: 0o600, flag: "wx" });
+  const {token,file}=createPocketCredential(values["token-file"]);
   const bridge = new PocketBridge(new AcpClient(launch), token, port);
   try {
     const bound = await bridge.start(cwd);
@@ -43,4 +36,16 @@ export async function runPocketBridge(argv) {
     try { fs.unlinkSync(file); } catch {}
     throw e;
   }
+}
+
+export function createPocketCredential(tokenFile) {
+  const token = crypto.randomBytes(32).toString("hex");
+  const file = path.resolve(tokenFile);
+  const root = fs.lstatSync(path.dirname(file));
+  if (!root.isDirectory() || root.isSymbolicLink() ||
+      (typeof process.getuid === "function" && root.uid !== process.getuid()) || (root.mode & 0o077) !== 0) {
+    throw new Error("Token file requires a private, owned directory (chmod 700)");
+  }
+  fs.writeFileSync(file, token + "\n", { mode: 0o600, flag: "wx" });
+  return {token,file};
 }

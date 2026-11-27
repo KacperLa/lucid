@@ -70,6 +70,7 @@ export function spawnSessionHost({
   initialModel = "",
   startBackgrounded = false,
   bypassPermissions = false,
+  pocket = null,
   bgDir = getBgDir(),
 }) {
   ensureSecureBgDir(bgDir);
@@ -89,6 +90,7 @@ export function spawnSessionHost({
     initialModel,
     startBackgrounded,
     bypassPermissions,
+    pocket,
   };
   fs.writeFileSync(specPath, JSON.stringify(spec), { encoding: "utf8", mode: 0o600, flag: "wx" });
 
@@ -148,6 +150,7 @@ export class HostAcpClient extends EventEmitter {
     });
 
     const snapshot = await this.request("attach", {}, timeoutMs);
+    this.pocketShared=Boolean(snapshot.pocketShared);
     this.hostId = snapshot.hostId || this.hostId;
     this.agentInfo = snapshot.agentInfo || snapshot.initResult?.agentInfo || null;
     this.agentCapabilities = snapshot.agentCapabilities || snapshot.initResult?.agentCapabilities || {};
@@ -187,6 +190,10 @@ export class HostAcpClient extends EventEmitter {
       return;
     }
 
+    if (msg.type === "pocketPrompt" || msg.type === "permissionResolved") {
+      this.emit(msg.type,msg);
+      return;
+    }
     if (msg.type === "promptDone") {
       this.emit("promptDone", msg);
       return;
@@ -206,7 +213,7 @@ export class HostAcpClient extends EventEmitter {
   makePermissionHandle(permId, params) {
     let settled = false;
     return {
-      params,
+      params, permId,
       selectOption: (optionId) => {
         if (settled) return;
         settled = true;

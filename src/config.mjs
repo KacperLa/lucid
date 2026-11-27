@@ -299,6 +299,8 @@ const VALUE_FLAGS = {
   "--model": "model",
   "--mode": "mode",
   "--cwd": "cwd",
+  "--pocket-port": "pocketPort",
+  "--pocket-token-file": "pocketTokenFile",
 };
 
 export function parseCliArgs(argv) {
@@ -357,5 +359,13 @@ export function parseCliArgs(argv) {
     }
   }
 
+  if (opts.pocketPort !== undefined || opts.pocketTokenFile !== undefined) {
+    const port=Number(opts.pocketPort);
+    if (!/^\d{1,5}$/.test(opts.pocketPort || "") || port<1 || port>65535 || !opts.pocketTokenFile ||
+        opts.direct || opts.dangerouslySkipPermissions || opts.session || opts.resumePicker || opts.continueLatest || inBgSubcommand) {
+      throw new Error("Start a new hosted session using --pocket-port PORT --pocket-token-file FILE without --direct or --bypass");
+    }
+    opts.pocket={port,tokenFile:path.resolve(opts.pocketTokenFile)};
+  }
   return opts;
 }

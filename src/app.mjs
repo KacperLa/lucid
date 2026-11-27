@@ -449,7 +449,7 @@ export class LucidApp {
 
   // Permission handling
   enqueuePermissionRequest(req) {
-    if (this.state.bypassPermissions && autoApprovePermission(req)) {
+    if (!this.cliOptions.pocket && !this.acp?.pocketShared && this.state.bypassPermissions && autoApprovePermission(req)) {
       return;
     }
     this.permissionQueue.push(req);
@@ -459,6 +459,7 @@ export class LucidApp {
   }
 
   approvePendingPermissions() {
+    if(this.cliOptions.pocket || this.acp?.pocketShared) return;
     this.permissionQueue = this.permissionQueue.filter((req) => !autoApprovePermission(req));
     if (this.modal && this.modal.type === "permission") {
       this.modal = null;
@@ -909,13 +910,14 @@ export class LucidApp {
       this.pushNotice("warn", hint);
     }
 
-    this.state.items.push({
+    const userItem={
       type: "user",
       text: text || "(image attachment)",
       displayText: displayText || undefined,
       attachedPaths,
       attachedImages,
-    });
+    };
+    this.state.items.push(userItem);
 
     clearNativeBypassDebounce(this, { deferIfPending: true });
 
@@ -935,6 +937,15 @@ export class LucidApp {
           attachedImages,
         });
       } catch (err) {
+        if(err.code===-32042) {
+          const i=this.state.items.indexOf(userItem);
+          if(i>=0) this.state.items.splice(i,1);
+          this.state.activePromptCount=1;
+          this.state.busy=true;
+          this.pushNotice("warn","Lucid is already working. Your message was not sent.");
+          this.scheduleRender();
+          return;
+        }
         this.pushNotice("error", err.message || String(err));
         this.finishPromptTurn();
       }

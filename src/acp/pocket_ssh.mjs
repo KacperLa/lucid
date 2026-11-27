@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 
 export async function pocketSsh(argv, input=process.stdin, output=process.stdout) {
   const { values } = parseArgs({ args: argv, options: {
-    port: { type:"string" }, "token-file": { type:"string" }, check: { type:"boolean" },
+    port: { type:"string" }, "token-file": { type:"string" }, check: { type:"boolean" }, describe: { type:"boolean" }, pane: { type:"string" },
   }});
   const port = Number(values.port);
   if (!/^[0-9]{1,5}$/.test(values.port || "") || port < 1 || port > 65535 || !values["token-file"]) {
@@ -25,13 +25,25 @@ export async function pocketSsh(argv, input=process.stdin, output=process.stdout
     if (!/^[0-9a-f]{64}$/.test(token)) throw new Error("Invalid local bridge credential");
   } finally { fs.closeSync(fd); }
 
+  let metadata;
+  if(values.describe || values.pane) {
+    const mfd=fs.openSync(file+".session",fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const info=fs.fstatSync(mfd);
+      if(!info.isFile() || (info.mode & 0o077)!==0 || (uid!==undefined && info.uid!==uid) || info.size>1000) throw new Error("Unsafe session metadata");
+      const {paneId,label}=JSON.parse(fs.readFileSync(mfd,"utf8"));
+      if(!/^[A-Za-z0-9]+:p[A-Za-z0-9]+$/.test(paneId || "") || typeof label!=="string" || label.length>100) throw new Error("No verified Herdr pane");
+      if(values.pane && paneId!==values.pane) throw new Error("The Lucid session moved to a different pane");
+      metadata={version:1,paneId,label};
+    } finally {fs.closeSync(mfd);}
+  }
   const socket=net.createConnection({host:"127.0.0.1",port});
   const dial=setTimeout(()=>socket.destroy(new Error("Bridge unavailable")),3000);
   try { await once(socket,"connect"); } finally {clearTimeout(dial);}
-  if (values.check) {
+  if (values.check || values.describe) {
     socket.on("error",()=>{});
     socket.destroy();
-    output.write("lucid-pocket-ssh-v1\n");
+    output.write(values.describe ? JSON.stringify(metadata)+"\n" : "lucid-pocket-ssh-v1\n");
     return;
   }
   const done=once(socket,"close");

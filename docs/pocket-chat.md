@@ -28,3 +28,17 @@ exec /absolute/path/to/node "$HOME/lucid-pocket-preview/bin/lucid.mjs" pocket-ss
 ```
 
 Set the launcher mode to `0700`. The token remains private on the host. Pocket checks for the launcher over SSH; a **Lucid chat** button appears next to the connected host when it detects the bridge. Opening chat connects automatically. Discovery only opens and closes an unauthenticated loopback connection, so it does not take over an open chat. The port must not be exposed to the network.
+
+## Shared conversation: launch the normal TUI
+
+Run the regular Lucid command **inside the Herdr pane**, supplying the Pocket listener options:
+
+```sh
+mkdir -p -m 700 "$HOME/.lucid-pocket"
+node bin/lucid.mjs --agent opencode --pocket-port 18788 \
+  --pocket-token-file "$HOME/.lucid-pocket/shared.token"
+```
+
+Use this port and token-file path in the SSH launcher above. Choose an unused loopback port and a new private token path; the running standalone bridge cannot be converted in place without losing its live ACP conversation. No phone-side pairing is required. Terminal and native chat share one ACP process; only one prompt runs at a time. An approval decided in one UI is closed in the other. Closing Lucid shuts down both surfaces; detaching preserves the shared session under Lucid’s normal hosted lifetime. The first shared preview starts a new ACP session, rather than adopting a previously active agent session. It does not support bypassing approval prompts.
+
+Pocket’s Agents list matches the current host’s Lucid metadata to the exact Herdr pane and opens native chat when that listener is available. **Spaces** still opens that pane in the terminal. If discovery cannot verify the association, Pocket uses the usual terminal route. This preview discovers one explicitly configured listener per SSH account, without port scanning.

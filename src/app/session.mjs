@@ -139,6 +139,26 @@ export function bindAcpClient(app, client) {
     app.enqueuePermissionRequest(req);
   });
 
+  client.on("pocketPrompt", ({text,startedAt}) => {
+    if (client !== app.acp) return;
+    finalizeAllStreaming(app);
+    app.state.items.push({type:"user",text:sanitizeUntrustedText(text || "")});
+    app.state.activePromptCount=1;
+    app.state.busy=true;
+    app.state.turnStartedAt=startedAt;
+    app.scheduleRender();
+  });
+
+  client.on("permissionResolved", ({permId}) => {
+    if(client!==app.acp) return;
+    app.permissionQueue=app.permissionQueue.filter(req=>req.permId!==permId);
+    if(app.modal?.type==="permission" && app.modal.req?.permId===permId) {
+      app.modal=null;
+      app.openNextPermissionModal();
+      app.scheduleRender();
+    }
+  });
+
   client.on("promptDone", (info) => {
     if (client !== app.acp) return;
     if (info?.stopReason === "cancelled") {
@@ -176,6 +196,10 @@ function seedComposerHistoryFromItems(app) {
 
 export async function syncSessionBypass(app, enabled, { modeId = "" } = {}) {
   const target = Boolean(enabled);
+  if(target && (app.cliOptions.pocket || app.acp?.pocketShared)) {
+    app.state.sessionBypass=false;
+    return {ok:false,nativeBypass:false,error:"Shared Pocket sessions require interactive permissions."};
+  }
   app.state.sessionBypass = target;
   app.pendingNativeBypass = null;
   const hasRunningMembers = Boolean(app.state.multiAgent?.hasRunningMembers?.());
@@ -579,6 +603,7 @@ export async function startHostedOrDirectClient(app) {
         launchSpec: app.launchSpec,
         addDirs: app.cliOptions.addDirs || [],
         bypassPermissions: app.state.bypassPermissions,
+        pocket: app.cliOptions.pocket || null,
       });
       client = new HostAcpClient({
         hostId: spawned.hostId,
@@ -597,6 +622,7 @@ export async function startHostedOrDirectClient(app) {
         await client.stop().catch(() => {});
       }
       terminatePid(spawned?.pid);
+      if(app.cliOptions.pocket) throw new Error("Could not start the shared Lucid host. Check the port and private token path.");
       // Fall back to direct child process if spawning/binding the host fails.
     }
   }

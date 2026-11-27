@@ -4,6 +4,8 @@ import path from "node:path";
 import { AcpClient, hotSwapAcpClient } from "./client.mjs";
 import { resolveAgyDataDir, saveAgyOrchestratorSettings } from "./agy_state.mjs";
 import { ensureSecureBgDir, removeBgFiles, writeBgMeta } from "./bg_registry.mjs";
+import { PocketBridge } from "./pocket_bridge.mjs";
+import { createPocketCredential } from "./pocket_cli.mjs";
 import { autoApprovePermission } from "./permissions.mjs";
 import {
   createLineSplitter,
@@ -84,6 +86,11 @@ export class SessionHost {
     this.updatedAt = this.startedAt;
     this.lastSummary = this.initialPrompt ? this.initialPrompt.split(/\r?\n/)[0].slice(0, 80) : "";
 
+    this.pocketOptions = spec.pocket || null;
+    this.pocket = null;
+    this.pocketFile = null;
+    this.pocketMetadata = null;
+    this.openingSession=false;
     this.eventLog = [];
     this.pendingPermissions = new Map(); // permId -> { permId, params, selectOption, cancel }
     this.nextPermId = 1;
@@ -188,7 +195,8 @@ export class SessionHost {
   }
 
   cancelAllPendingPermissions() {
-    for (const [, entry] of this.pendingPermissions) {
+    for (const [id, entry] of this.pendingPermissions) {
+      this.pocket?.mirrorPermissionResolved(id,undefined,true);
       try {
         entry.cancel();
       } catch {
@@ -212,16 +220,35 @@ export class SessionHost {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
     }
-    if (this.activeSocket || this.busy || this.pendingPermissions.size > 0 || this.shuttingDown) {
+    if (this.activeSocket || this.pocket?.socket || this.busy || this.pendingPermissions.size > 0 || this.shuttingDown) {
       return;
     }
     const delayMs = this.everSentPrompt || this.backgrounded ? COMPLETED_IDLE_TTL_MS : EMPTY_DETACHED_GRACE_MS;
     this.idleTimer = setTimeout(() => {
-      if (!this.activeSocket && !this.busy && this.pendingPermissions.size === 0) {
+      if (!this.activeSocket && !this.pocket?.socket && !this.busy && this.pendingPermissions.size === 0) {
         this.shutdown();
       }
     }, delayMs);
     this.idleTimer.unref();
+  }
+
+  async startPocket() {
+    if(!this.pocketOptions) return;
+    if(this.initResult?.protocolVersion!==1) throw new Error("Pocket requires an ACP v1 agent");
+    if(this.bypassPermissions || this.launchBypass) throw new Error("Pocket requires interactive permissions");
+    const {token,file}=createPocketCredential(this.pocketOptions.tokenFile);
+    this.pocketFile=file;
+    this.pocket=new PocketBridge(null,token,this.pocketOptions.port,this);
+    await this.pocket.listen();
+  }
+
+  async closePocket() {
+    await this.pocket?.close();
+    if(this.pocketFile) {
+      for(const file of [this.pocketFile,this.pocketMetadata].filter(Boolean)) try {fs.unlinkSync(file);} catch {}
+      this.pocketFile=null;
+      this.pocketMetadata=null;
+    }
   }
 
   async start() {
@@ -241,6 +268,8 @@ export class SessionHost {
 
     this.flushMetaNow();
     this.initResult = await this.acp.start();
+    try {await this.startPocket();}
+    catch(e) {await this.shutdown(1); throw e;}
 
     // Start Unix domain socket server before optional initialPrompt so callers
     // can connect immediately.
@@ -260,6 +289,7 @@ export class SessionHost {
     if (this.initialPrompt) {
       const created = await this.acp.createSession(this.cwd, this.addDirs);
       this.sessionId = created.sessionId;
+      this.publishPocketSession();
       this.captureSessionMeta(created);
       if (this.initialMode) {
         try {
@@ -295,6 +325,7 @@ export class SessionHost {
   handleBackendSessionUpdate(params) {
     if (this.suppressReplayEvents) return;
     this.updatedAt = Date.now();
+    this.pocket?.mirrorUpdate(params);
     const update = params?.update;
     if (update) {
       if (update.sessionUpdate === "session_info_update" && typeof update.title === "string" && update.title.trim()) {
@@ -325,6 +356,7 @@ export class SessionHost {
     this.updatedAt = Date.now();
     this.flushMetaNow();
     this.sendToClient({ type: "permissionRequest", permId, params: req.params });
+    this.pocket?.permission(req,permId);
   }
 
   ensureOrchestratorStream() {
@@ -617,6 +649,7 @@ export class SessionHost {
         case "attach":
           this.reply(socket, id, {
             hostId: this.hostId,
+            pocketShared: Boolean(this.pocket),
             initResult: this.initResult,
             agentInfo: this.acp.agentInfo,
             agentCapabilities: this.acp.agentCapabilities,
@@ -651,6 +684,7 @@ export class SessionHost {
           await this.shutdown();
           return;
         case "setBypass": {
+          if(this.pocket && msg.enabled) throw new Error("Bypass is disabled for the shared Pocket session");
           const res = await this.syncNativeBypass(Boolean(msg.enabled), {
             modeId: msg.modeId || "",
             hasRunningMembers: Boolean(msg.hasRunningMembers),
@@ -660,20 +694,15 @@ export class SessionHost {
           return;
         }
         case "permissionResponse": {
-          const entry = this.pendingPermissions.get(msg.permId);
-          if (entry) {
-            this.pendingPermissions.delete(msg.permId);
-            if (msg.cancelled) entry.cancel();
-            else entry.selectOption(msg.optionId);
-            this.flushMetaNow();
-          }
-          this.reply(socket, id, { ok: true });
+          const ok=this.resolveHostedPermission(msg.permId,msg.optionId,msg.cancelled===true);
+          this.reply(socket,id,{ok});
           return;
         }
         case "listSessions":
           this.reply(socket, id, await this.acp.listSessions(msg.cwd || this.cwd));
           return;
         case "createSession": {
+          if(this.pocket && (this.sessionId || this.openingSession)) throw new Error("Use a new Lucid launch for another Pocket conversation");
           if (this.orchestratorStream) await this.orchestratorStream.stopChild().catch(() => {});
           this.orchestratorConfig = null;
           this.acpSessionClosedForStream = false;
@@ -683,8 +712,12 @@ export class SessionHost {
           this.usage = null;
           this.sessionTitle = "";
           this.everSentPrompt = false;
-          const created = await this.acp.createSession(msg.cwd || this.cwd, msg.additionalDirectories || []);
+          this.openingSession=true;
+          let created;
+          try {created=await this.acp.createSession(msg.cwd || this.cwd, msg.additionalDirectories || []);}
+          finally {this.openingSession=false;}
           this.sessionId = created.sessionId;
+          this.publishPocketSession();
           this.captureSessionMeta(created);
           this.flushMetaNow();
           this.reply(socket, id, created);
@@ -692,12 +725,14 @@ export class SessionHost {
         }
         case "loadSession":
         case "resumeSession":
+          if(this.pocket) throw new Error("Shared Pocket preview currently starts a new conversation");
           if (this.orchestratorStream) await this.orchestratorStream.stopChild().catch(() => {});
           this.orchestratorConfig = null;
           this.acpSessionClosedForStream = false;
           this.reply(socket, id, await this.openExistingSession(op, msg.sessionId, msg.cwd || this.cwd));
           return;
         case "closeSession":
+          if(this.pocket) throw new Error("Exit Lucid to close this shared Pocket conversation");
           if (this.orchestratorStream) await this.orchestratorStream.stopChild().catch(() => {});
           this.orchestratorConfig = null;
           this.acpSessionClosedForStream = false;
@@ -747,6 +782,10 @@ export class SessionHost {
           this.reply(socket, id, { ok: true });
           return;
         case "sendPrompt":
+          if(this.pocket && (this.busy || !this.sessionId || msg.sessionId!==this.sessionId)) {
+            this.reply(socket,id,null,"Shared session already running or unavailable",-32042);
+            return;
+          }
           // Acknowledge immediately so a client that detaches right after sending
           // does not abort the prompt; completion is delivered via `promptDone`.
           this.reply(socket, id, { accepted: true });
@@ -758,6 +797,26 @@ export class SessionHost {
     } catch (err) {
       this.reply(socket, id, null, err?.message || String(err), err?.code);
     }
+  }
+
+  resolveHostedPermission(permId,optionId,cancelled) {
+    const entry=this.pendingPermissions.get(permId);
+    if(!entry || (!cancelled && !entry.params?.options?.some?.(option=>option?.optionId===optionId))) return false;
+    this.pendingPermissions.delete(permId);
+    if(cancelled) entry.cancel(); else entry.selectOption(optionId);
+    this.pocket?.mirrorPermissionResolved(permId,optionId,cancelled);
+    if(this.pocket) this.sendToClient({type:"permissionResolved",permId});
+    this.flushMetaNow();
+    return true;
+  }
+
+  publishPocketSession() {
+    if (!this.pocketFile || !this.sessionId) return;
+    const paneId=/^[A-Za-z0-9]+:p[A-Za-z0-9]+$/.test(process.env.HERDR_PANE_ID || "")?process.env.HERDR_PANE_ID:"";
+    const label=String(this.launchSpec.name || "Lucid ACP").slice(0,100);
+    const metadata=this.pocketFile+".session";
+    fs.writeFileSync(metadata,JSON.stringify({paneId,label}),{mode:0o600,flag:"wx"});
+    this.pocketMetadata=metadata;
   }
 
   applyMetaAndReply(socket, id, res, modeOverride = "") {
@@ -805,6 +864,8 @@ export class SessionHost {
       });
     }
 
+    this.pocket?.mirrorPrompt(meta?.text || "(attachment)",meta?.pocketRequestId);
+    if(meta?.pocketRequestId) this.sendToClient({type:"pocketPrompt",text:meta.text,startedAt:Date.now()});
     this.activePromptCount += 1;
     if (!this.busy) {
       this.busy = true;
@@ -852,6 +913,7 @@ export class SessionHost {
         error: errorMessage || null,
         activePromptCount: this.activePromptCount,
       });
+      this.pocket?.mirrorDone(errorMessage?"agent_error":stopReason);
       this.scheduleIdleCheck();
     }
   }
@@ -903,6 +965,7 @@ export class SessionHost {
       // Ignore
     }
 
+    await this.closePocket();
     removeBgFiles(this.hostId, this.socketPath, this.bgDir);
     process.exit(exitCode);
   }
