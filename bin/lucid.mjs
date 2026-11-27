@@ -156,6 +156,11 @@ async function runBgPrompt(opts) {
 let activeApp = null;
 
 async function main() {
+  if (process.argv[2] === "pocket-ssh") {
+    const { pocketSsh } = await import("../src/acp/pocket_ssh.mjs");
+    await pocketSsh(process.argv.slice(3));
+    return;
+  }
   if (process.argv[2] === "pocket") {
     const { runPocketBridge } = await import("../src/acp/pocket_cli.mjs");
     await runPocketBridge(process.argv.slice(3));

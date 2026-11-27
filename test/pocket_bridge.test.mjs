@@ -55,7 +55,27 @@ test("Lucid CLI → ACP stdio, TCP authentication, reconnect replay, per-turn ap
   assert.equal((await first.take(x=>x.type==="ack")).ok,true);
   const permission=await first.take(x=>x.type==="permission");
   assert.deepEqual(permission.options.map(x=>x.id),["yes","no"]);
+  // Probe must not displace the authenticated phone connection or print its credential.
+  const sshArgs=[cli,"pocket-ssh","--port",String(port),"--token-file",tokenFile];
+  const discovery=spawn(process.execPath,[...sshArgs,"--check"],{cwd:directory});
+  let banner="";
+  discovery.stdout.on("data",chunk=>{banner+=chunk;});
+  assert.equal((await once(discovery,"close"))[0],0);
+  assert.equal(banner,"lucid-pocket-ssh-v1\n");
+  first.push({op:"prompt",id:"first",instance,text:"Read a harmless fixture"});
+  assert.equal((await first.take(x=>x.type==="ack")).ok,true);
   first.socket.destroy();
+
+  const proxy=spawn(process.execPath,sshArgs,{cwd:directory});
+  t.after(()=>proxy.kill());
+  const lines=readline.createInterface({input:proxy.stdout})[Symbol.asyncIterator]();
+  proxy.stdin.write(JSON.stringify({op:"hello",version:1,instance,after:permission.seq})+"\n");
+  const proxyHello=JSON.parse((await lines.next()).value);
+  assert.equal(proxyHello.instance,instance);
+  assert.equal(proxyHello.pending[0].permissionId,permission.permissionId);
+  assert.equal(JSON.parse((await lines.next()).value).type,"synced");
+  proxy.stdin.end();
+  assert.equal((await once(proxy,"close"))[0],0);
 
   const next=await client(port,{token,instance,after:permission.seq});
   t.after(()=>next.socket.destroy());

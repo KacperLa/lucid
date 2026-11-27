@@ -16,3 +16,15 @@ The preview supports text prompts, agent text including ordinary questions, stre
 The line protocol begins with `{"op":"hello","version":1,"token":"…"}`; the reply carries the bridge's instance ID and the starting cursor. Subsequent state-changing messages must carry the same instance ID and a unique request ID. Clients may supply `instance` and `after` when reconnecting. The bridge replays sequenced events and ends the replay with `synced`, then keeps the stream open. Prompt request IDs are deduplicated for that bridge instance; a stale decision cannot select an approval in a different session. If delivery is uncertain, check the replay before resending. Ctrl+C stops the bridge once it is running.
 
 Local end-to-end mock: `node --test test/pocket_bridge.test.mjs`.
+
+## SSH-only setup for the automatic Pocket preview
+
+Install a small executable launcher as `~/.local/bin/lucid-pocket-connect` on the account Pocket logs into. The launcher runs inside the pinned, authenticated SSH channel. It uses the local token internally to talk to the existing loopback bridge; Pocket does not receive the token and there is no handset pairing step. This does not require SSH TCP forwarding. Run the Lucid bridge as shown above, then adapt the paths and port in this launcher:
+
+```sh
+#!/bin/sh
+exec /absolute/path/to/node "$HOME/lucid-pocket-preview/bin/lucid.mjs" pocket-ssh \
+  --port 8788 --token-file "$HOME/.lucid-pocket/chat.token" "$@"
+```
+
+Set the launcher mode to `0700`. The token remains private on the host. Pocket checks for the launcher over SSH; a **Lucid chat** button appears next to the connected host when it detects the bridge. Opening chat connects automatically. Discovery only opens and closes an unauthenticated loopback connection, so it does not take over an open chat. The port must not be exposed to the network.
