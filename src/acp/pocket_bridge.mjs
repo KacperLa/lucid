@@ -59,13 +59,12 @@ export function summarizePermissionInput(toolCall) {
   return { unavailable: false, detail: clamp(`kind: ${kind}\npaths: ${paths.join(", ")}`, DETAIL_CHARS) };
 }
 
-function permissionUnavailable(toolTitle, reason) {
-  const status = reason ? `${toolTitle} · ${reason}` : toolTitle;
+function permissionUnavailable(reason) {
   return {
     type: "progress",
     toolId: PERMISSION_UNAVAILABLE_TOOL,
     title: PERMISSION_UNAVAILABLE_TITLE,
-    status: clamp(status || "Tool permission", 400),
+    status: clamp(reason || "Review this action in the Lucid terminal", 400),
   };
 }
 
@@ -331,7 +330,7 @@ export class PocketBridge {
     if (!this.busy || p?.sessionId !== this.host.sessionId) return;
     const toolTitle = clamp(p.toolCall?.title, 500) || "Tool permission";
     if (this.pending.size >= MAX_PENDING_PERMISSIONS) {
-      this.emit(permissionUnavailable(toolTitle, "Too many approvals are pending"));
+      this.emit(permissionUnavailable("Too many approvals are pending"));
       return;
     }
     const options = (Array.isArray(p.options) ? p.options : []).slice(0, 24)
@@ -339,16 +338,16 @@ export class PocketBridge {
         ["allow_once", "reject_once"].includes(item.kind))
       .map((item) => ({ id: item.optionId, name: clamp(item.name, 160), kind: item.kind }));
     if (!options.length) {
-      this.emit(permissionUnavailable(toolTitle));
+      this.emit(permissionUnavailable("No one-time approval option was offered"));
       return;
     }
     if (new Set(options.map(x => x.id)).size !== options.length) {
-      this.emit(permissionUnavailable(toolTitle, "Duplicate approval options"));
+      this.emit(permissionUnavailable("Duplicate approval options"));
       return;
     }
     const preview = summarizePermissionInput(p.toolCall);
     if (preview.unavailable) {
-      this.emit(permissionUnavailable(toolTitle, preview.reason));
+      this.emit(permissionUnavailable(preview.reason));
       return;
     }
     const id = sharedId;

@@ -75,7 +75,7 @@ test("an execute approval is refused and its secret command never reaches the lo
   assert.deepEqual(permissionEvents(all), []);
   const [notice] = notices(all);
   assert.equal(notice.title, "Approval needs the Lucid terminal");
-  assert.equal(notice.status, "Run command · execute actions need terminal review");
+  assert.equal(notice.status, "execute actions need terminal review");
   assert.equal(bridge.pending.size, 0);
   assert.doesNotMatch(bridge.log.map((entry) => entry.line).join(""), /deploy|sk-live-123/);
 });
