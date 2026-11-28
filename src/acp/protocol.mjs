@@ -1,3 +1,7 @@
+// Host error codes for shared Pocket prompts.
+export const HOST_POCKET_BUSY = -32042;
+export const HOST_SESSION_UNAVAILABLE = -32043;
+
 export function extractChunkText(update) {
   if (!update) return "";
   if (typeof update.text === "string") return update.text;

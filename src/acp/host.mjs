@@ -8,6 +8,8 @@ import { PocketBridge } from "./pocket_bridge.mjs";
 import { makePocketSocketPath, normalizePocketHerdrSession, validPocketPane } from "./pocket_socket.mjs";
 import { autoApprovePermission } from "./permissions.mjs";
 import {
+  HOST_POCKET_BUSY,
+  HOST_SESSION_UNAVAILABLE,
   createLineSplitter,
   extractChunkText,
   findConfigOption,
@@ -636,10 +638,16 @@ export class SessionHost {
     });
   }
 
-  reply(socket, id, result = null, error = null, errorCode = undefined) {
+  reply(socket, id, result = null, error = null, errorCode = undefined, errorData = undefined) {
     if (!socket || socket.destroyed) return;
     const payload = error
-      ? { type: "response", id, error: String(error), ...(typeof errorCode === "number" ? { errorCode } : {}) }
+      ? {
+          type: "response",
+          id,
+          error: String(error),
+          ...(typeof errorCode === "number" ? { errorCode } : {}),
+          ...(errorData !== undefined ? { errorData } : {}),
+        }
       : { type: "response", id, result };
     try {
       socket.write(`${JSON.stringify(payload)}\n`);
@@ -798,9 +806,17 @@ export class SessionHost {
           this.reply(socket, id, { ok: true });
           return;
         case "sendPrompt":
-          if(this.pocket && (this.busy || !this.sessionId || msg.sessionId!==this.sessionId)) {
-            this.reply(socket,id,null,"Shared session already running or unavailable",-32042);
-            return;
+          if (this.pocket) {
+            if (this.busy) {
+              this.reply(socket, id, null, "Shared session already running", HOST_POCKET_BUSY, {
+                activePromptCount: this.activePromptCount,
+              });
+              return;
+            }
+            if (!this.sessionId || msg.sessionId !== this.sessionId) {
+              this.reply(socket, id, null, "Shared session is unavailable", HOST_SESSION_UNAVAILABLE);
+              return;
+            }
           }
           // Acknowledge immediately so a client that detaches right after sending
           // does not abort the prompt; completion is delivered via `promptDone`.

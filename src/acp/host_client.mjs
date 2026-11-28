@@ -173,6 +173,9 @@ export class HostAcpClient extends EventEmitter {
           if (typeof msg.errorCode === "number") {
             err.code = msg.errorCode;
           }
+          if (msg.errorData && typeof msg.errorData === "object" && !Array.isArray(msg.errorData)) {
+            err.data = msg.errorData;
+          }
           waiter.reject(err);
         } else {
           waiter.resolve(msg.result);
