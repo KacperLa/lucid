@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
+import crypto from "node:crypto";
 
 // The directory is the access boundary even during bind, before chmod on the socket.
 export function privatePocketSocketPath(value, { existing = false } = {}) {
@@ -33,3 +35,14 @@ export function privatePocketSocketPath(value, { existing = false } = {}) {
 }
 
 export const validPocketPane = (value) => typeof value === "string" && /^[A-Za-z0-9]{1,40}:p[A-Za-z0-9]{1,40}$/.test(value);
+
+
+export const pocketRegistryDir = () => path.join(os.homedir(), ".lucid-pocket");
+export const isPocketSocketName = (name) => /^pocket-[0-9a-f]{20}\.sock$/.test(name);
+
+export function makePocketSocketPath(hostId, root = pocketRegistryDir()) {
+  try { fs.mkdirSync(root,{mode:0o700}); }
+  catch (error) { if (error.code !== "EEXIST") throw error; }
+  const name = crypto.createHash("sha256").update(hostId).digest("hex").slice(0,20);
+  return privatePocketSocketPath(path.join(root,`pocket-${name}.sock`));
+}

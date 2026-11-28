@@ -622,7 +622,6 @@ export async function startHostedOrDirectClient(app) {
         await client.stop().catch(() => {});
       }
       terminatePid(spawned?.pid);
-      if(app.cliOptions.pocket) throw new Error("Could not start the shared Lucid host. Check the private socket path (or legacy TCP settings).");
       // Fall back to direct child process if spawning/binding the host fails.
     }
   }

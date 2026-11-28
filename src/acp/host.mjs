@@ -5,8 +5,7 @@ import { AcpClient, hotSwapAcpClient } from "./client.mjs";
 import { resolveAgyDataDir, saveAgyOrchestratorSettings } from "./agy_state.mjs";
 import { ensureSecureBgDir, removeBgFiles, writeBgMeta } from "./bg_registry.mjs";
 import { PocketBridge } from "./pocket_bridge.mjs";
-import { validPocketPane } from "./pocket_socket.mjs";
-import { createPocketCredential } from "./pocket_cli.mjs";
+import { makePocketSocketPath, validPocketPane } from "./pocket_socket.mjs";
 import { autoApprovePermission } from "./permissions.mjs";
 import {
   createLineSplitter,
@@ -89,8 +88,6 @@ export class SessionHost {
 
     this.pocketOptions = spec.pocket || null;
     this.pocket = null;
-    this.pocketFile = null;
-    this.pocketMetadata = null;
     this.openingSession=false;
     this.eventLog = [];
     this.pendingPermissions = new Map(); // permId -> { permId, params, selectOption, cancel }
@@ -234,28 +231,21 @@ export class SessionHost {
   }
 
   async startPocket() {
-    if(!this.pocketOptions) return;
-    if(this.initResult?.protocolVersion!==1) throw new Error("Pocket requires an ACP v1 agent");
-    if(this.bypassPermissions || this.launchBypass) throw new Error("Pocket requires interactive permissions");
-    if (this.pocketOptions.socketPath) {
-      if (!validPocketPane(process.env.HERDR_PANE_ID)) throw new Error("Launch shared Lucid inside a Herdr pane");
-      this.pocket = new PocketBridge(null, null, undefined, this, this.pocketOptions.socketPath);
+    const paneId = this.pocketOptions?.paneId;
+    if (!validPocketPane(paneId) || paneId !== process.env.HERDR_PANE_ID ||
+        this.initResult?.protocolVersion !== 1 || this.bypassPermissions || this.launchBypass) return;
+    try {
+      this.pocket = new PocketBridge(this, makePocketSocketPath(this.hostId));
       await this.pocket.listen();
-      return;
+    } catch {
+      // The terminal still works if a safe socket cannot be established.
+      await this.closePocket();
+      this.pocket = null;
     }
-    const {token,file}=createPocketCredential(this.pocketOptions.tokenFile);
-    this.pocketFile=file;
-    this.pocket=new PocketBridge(null,token,this.pocketOptions.port,this);
-    await this.pocket.listen();
   }
 
   async closePocket() {
     await this.pocket?.close();
-    if(this.pocketFile) {
-      for(const file of [this.pocketFile,this.pocketMetadata].filter(Boolean)) try {fs.unlinkSync(file);} catch {}
-      this.pocketFile=null;
-      this.pocketMetadata=null;
-    }
   }
 
   async start() {
@@ -275,8 +265,7 @@ export class SessionHost {
 
     this.flushMetaNow();
     this.initResult = await this.acp.start();
-    try {await this.startPocket();}
-    catch(e) {await this.shutdown(1); throw e;}
+    await this.startPocket();
 
     // Start Unix domain socket server before optional initialPrompt so callers
     // can connect immediately.
@@ -819,16 +808,11 @@ export class SessionHost {
 
   publishPocketSession() {
     if (!this.pocket || !this.sessionId) return;
-    const paneId=validPocketPane(process.env.HERDR_PANE_ID)?process.env.HERDR_PANE_ID:"";
-    const label=String(this.launchSpec.name || "Lucid ACP").slice(0,100);
-    if (this.pocket.socketPath) {
-      if (paneId) this.pocket.sessionMetadata = { version:1, paneId,label };
-      return;
-    }
-    if (!this.pocketFile) return;
-    const metadata=this.pocketFile+".session";
-    fs.writeFileSync(metadata,JSON.stringify({paneId,label}),{mode:0o600,flag:"wx"});
-    this.pocketMetadata=metadata;
+    this.pocket.sessionMetadata = {
+      paneId:this.pocketOptions.paneId,
+      label:String(this.launchSpec.name || "Lucid ACP").slice(0,100),
+      version:1,
+    };
   }
 
   applyMetaAndReply(socket, id, res, modeOverride = "") {

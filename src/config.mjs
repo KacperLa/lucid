@@ -1,3 +1,4 @@
+import { validPocketPane } from "./acp/pocket_socket.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -299,12 +300,10 @@ const VALUE_FLAGS = {
   "--model": "model",
   "--mode": "mode",
   "--cwd": "cwd",
-  "--pocket-socket": "pocketSocket",
-  "--pocket-port": "pocketPort",
-  "--pocket-token-file": "pocketTokenFile",
+
 };
 
-export function parseCliArgs(argv) {
+export function parseCliArgs(argv, env = process.env) {
   const opts = {
     addDirs: [],
   };
@@ -321,7 +320,6 @@ export function parseCliArgs(argv) {
     if (Object.hasOwn(BOOL_FLAGS, arg)) {
       opts[BOOL_FLAGS[arg]] = true;
     } else if (Object.hasOwn(VALUE_FLAGS, arg)) {
-      if (arg === "--pocket-socket" && (!argv[i + 1] || argv[i + 1].startsWith("-"))) throw new Error("--pocket-socket requires a path");
       opts[VALUE_FLAGS[arg]] = argv[++i];
     } else if (arg === "-r" || arg === "--resume") {
       const next = argv[i + 1];
@@ -361,22 +359,9 @@ export function parseCliArgs(argv) {
     }
   }
 
-  if (opts.pocketSocket !== undefined || opts.pocketPort !== undefined || opts.pocketTokenFile !== undefined) {
-    if (opts.direct || opts.dangerouslySkipPermissions || opts.session || opts.resumePicker || opts.continueLatest || inBgSubcommand) {
-      throw new Error("Pocket requires a new hosted session without --direct or --bypass");
-    }
-    if (opts.pocketSocket !== undefined) {
-      if (!opts.pocketSocket || opts.pocketPort !== undefined || opts.pocketTokenFile !== undefined) {
-        throw new Error("Use --pocket-socket PATH without TCP bridge settings");
-      }
-      opts.pocket={socketPath:path.resolve(opts.pocketSocket)};
-    } else {
-      const port=Number(opts.pocketPort);
-      if (!/^\d{1,5}$/.test(opts.pocketPort || "") || port<1 || port>65535 || !opts.pocketTokenFile) {
-        throw new Error("Set --pocket-socket PATH, or both legacy TCP bridge settings");
-      }
-      opts.pocket={port,tokenFile:path.resolve(opts.pocketTokenFile)};
-    }
+  if (validPocketPane(env.HERDR_PANE_ID) && !opts.direct && !opts.dangerouslySkipPermissions &&
+      !inBgSubcommand && !opts.session && !opts.resumePicker && !opts.continueLatest && !opts.internalHost) {
+    opts.pocket = { paneId:env.HERDR_PANE_ID };
   }
   return opts;
 }

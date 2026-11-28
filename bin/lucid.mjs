@@ -33,8 +33,6 @@ function printHelp() {
 Usage:
   lucid [options]
   lucid bg ["<prompt>"]         Start a background task or list live background sessions
-  lucid --pocket-socket PATH          Enable shared Pocket chat over a private Unix socket
-  lucid pocket --help          Start a private ACP chat bridge
   lucid bg stop <id|all>        Stop one or all background sessions
 
 Options:
@@ -157,14 +155,9 @@ async function runBgPrompt(opts) {
 let activeApp = null;
 
 async function main() {
-  if (process.argv[2] === "pocket-ssh") {
-    const { pocketSsh } = await import("../src/acp/pocket_ssh.mjs");
-    await pocketSsh(process.argv.slice(3));
-    return;
-  }
   if (process.argv[2] === "pocket") {
-    const { runPocketBridge } = await import("../src/acp/pocket_cli.mjs");
-    await runPocketBridge(process.argv.slice(3));
+    const { pocketConnect } = await import("../src/acp/pocket_connect.mjs");
+    await pocketConnect(process.argv.slice(3));
     return;
   }
   const opts = parseCliArgs(process.argv.slice(2));

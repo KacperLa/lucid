@@ -4,7 +4,6 @@ import fs from "node:fs";
 import { privatePocketSocketPath } from "./pocket_socket.mjs";
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,90}$/;
-const TOKEN = /^[0-9a-f]{64}$/;
 const MAX_INPUT = 20_000;
 const MAX_LOG_BYTES = 6 * 1024 * 1024;
 const MAX_LOG_EVENTS = 1200;
@@ -35,15 +34,10 @@ function publicUpdate(update) {
 }
 
 export class PocketBridge {
-  constructor(acp, token, port = 8788, host = null, socketPath = null) {
-    if (socketPath ? (!host || token !== null) : (typeof token !== "string" || !TOKEN.test(token) ||
-        !Number.isInteger(port) || port < 0 || port > 65535)) throw new Error("Invalid bridge settings");
-    this.socketPath = socketPath === null ? null : privatePocketSocketPath(socketPath);
-    this.sessionMetadata = null;
-    this.acp = acp;
+  constructor(host, socketPath) {
     this.host = host;
-    this.token = this.socketPath ? null : Buffer.from(token, "ascii");
-    this.port = port;
+    this.socketPath = privatePocketSocketPath(socketPath);
+    this.sessionMetadata = null;
     this.instance = crypto.randomUUID();
     this.sequence = 0;
     this.log = [];
@@ -52,53 +46,25 @@ export class PocketBridge {
     this.pending = new Map();
     this.peers = new Set();
     this.socket = null;
-    this.sessionId = "";
-    this.running = false;
     this.closed = false;
-    if (!acp) return;
-    acp.on("sessionUpdate", ({ sessionId, update } = {}) => {
-      if (sessionId !== this.sessionId || !this.sessionId) return;
-      const event = publicUpdate(update);
-      if (event) this.emit(event);
-    });
-    acp.on("permissionRequest", (request) => this.permission(request));
-    acp.on("disconnect", () => { this.close().catch(() => {}); });
-  }
-
-  async start(cwd) {
-    try {
-      const init = await this.acp.start();
-      if (init?.protocolVersion !== 1) throw new Error("Lucid Pocket preview requires an ACP v1 agent");
-      const created = await this.acp.createSession(cwd);
-      if (this.closed || typeof created?.sessionId !== "string" || !created.sessionId) throw new Error("No ACP session was created");
-      this.sessionId = created.sessionId;
-      return await this.listen();
-    } catch (error) {
-      await this.close();
-      throw error;
-    }
   }
 
   async listen() {
     this.server = net.createServer((socket) => this.accept(socket));
-    const address = this.socketPath || { host: "127.0.0.1", port: this.port };
     await new Promise((resolve, reject) => {
       this.server.once("error", reject);
-      this.server.listen(address, () => {
+      this.server.listen(this.socketPath, () => {
         this.server.off("error", reject);
         this.server.on("error", () => this.close().catch(() => {}));
         resolve();
       });
     });
-    if (this.socketPath) {
-      try { fs.chmodSync(this.socketPath, 0o600); }
-      catch (error) { await this.close(); throw error; }
-      return this.socketPath;
-    }
-    return this.server.address().port;
+    try { fs.chmodSync(this.socketPath, 0o600); }
+    catch (error) { await this.close(); throw error; }
+    return this.socketPath;
   }
 
-  get busy() { return this.host ? this.host.busy : this.running; }
+  get busy() { return this.host.busy; }
 
   mirrorUpdate(params) {
     if (params?.sessionId !== this.host.sessionId) return;
@@ -160,16 +126,13 @@ export class PocketBridge {
         buffer = Buffer.alloc(0);
         if (!msg || typeof msg !== "object" || Array.isArray(msg)) { socket.destroy(); return; }
         if (!authenticated) {
-          if (this.socketPath && msg.op === "describe" && msg.version === 1) {
+          if (msg.op === "describe" && msg.version === 1) {
             // Discovery neither subscribes nor replaces an active Pocket connection.
             socket.end(json(this.sessionMetadata ?? {type:"error",error:"session_unavailable"}));
             return;
           }
-          const validAccess = this.socketPath
-            ? this.sessionMetadata !== null && msg.paneId === this.sessionMetadata.paneId
-            : typeof msg.token === "string" && TOKEN.test(msg.token) &&
-                crypto.timingSafeEqual(Buffer.from(msg.token, "ascii"), this.token);
-          if (msg.op !== "hello" || msg.version !== 1 || !validAccess) {
+          if (msg.op !== "hello" || msg.version !== 1 || !this.sessionMetadata ||
+              msg.paneId !== this.sessionMetadata.paneId) {
             socket.end(json({type:"error",error:"authentication_failed"})); return;
           }
           clearTimeout(deadline);
@@ -205,65 +168,27 @@ export class PocketBridge {
       if (this.requests.size >= MAX_REQUESTS) return reply(false, "session_limit");
       this.requests.set(id, hash);
       reply(true);
-      if (this.host) {
-        this.host.runHostedPrompt(this.host.sessionId,[{type:"text",text:msg.text}],{text:msg.text,pocketRequestId:id});
-      } else {
-        this.running = true;
-        this.emit({ type: "user", id, text: msg.text });
-        this.run(msg.text);
-      }
+      this.host.runHostedPrompt(this.host.sessionId,[{type:"text",text:msg.text}],{text:msg.text,pocketRequestId:id});
     } else if (msg.op === "permission") {
       const entry = this.pending.get(msg.permissionId);
       if (!entry) return reply(false, "permission_closed");
       if (msg.cancel !== true && !entry.view.options.some((p) => p.id === msg.optionId)) return reply(false, "invalid_option");
-      if (this.host) {
-        const ok=this.host.resolveHostedPermission(msg.permissionId,msg.optionId,msg.cancel===true);
-        return reply(ok,ok?undefined:"permission_closed");
-      }
-      this.pending.delete(msg.permissionId);
-      clearTimeout(entry.timer);
-      if (msg.cancel === true) entry.request.cancel();
-      else entry.request.selectOption(msg.optionId);
-      this.emit({ type: "permissionResolved", permissionId: msg.permissionId, cancelled: msg.cancel === true,
-        optionId: msg.cancel === true ? undefined : msg.optionId });
-      reply(true);
+      const ok=this.host.resolveHostedPermission(msg.permissionId,msg.optionId,msg.cancel===true);
+      return reply(ok,ok?undefined:"permission_closed");
     } else reply(false, "unknown_operation");
-  }
-
-  async run(text) {
-    try {
-      const result = await this.acp.sendPrompt(this.sessionId, [{ type: "text", text }]);
-      if (!this.closed) this.emit({ type: "done", reason: clamp(result?.stopReason, 90) || "end_turn" });
-    } catch {
-      if (!this.closed) this.emit({ type: "done", reason: "agent_error" });
-    } finally {
-      this.running = false;
-    }
   }
 
   permission(request, sharedId = null) {
     const p = request.params;
-    if (!this.busy || p?.sessionId !== (this.host?.sessionId || this.sessionId) || this.pending.size >= 8) {
-      if(!this.host) request.cancel();
-      return;
-    }
+    if (!this.busy || p?.sessionId !== this.host.sessionId || this.pending.size >= 8) return;
     const options = (Array.isArray(p.options) ? p.options : []).slice(0, 24)
       .filter((item) => item && typeof item.optionId === "string" && item.optionId.length <= 128 &&
         ["allow_once", "reject_once"].includes(item.kind))
       .map((item) => ({ id: item.optionId, name: clamp(item.name, 160), kind: item.kind }));
-    if (!options.length || new Set(options.map(x => x.id)).size !== options.length) {
-      if(!this.host) request.cancel();
-      return;
-    }
-    const id = sharedId || crypto.randomUUID();
+    if (!options.length || new Set(options.map(x => x.id)).size !== options.length) return;
+    const id = sharedId;
     const view = { type: "permission", permissionId: id, title: clamp(p.toolCall?.title, 500) || "Tool permission", options };
-    const timer = this.host ? null : setTimeout(() => {
-      if (!this.pending.delete(id)) return;
-      request.cancel();
-      this.emit({type:"permissionResolved", permissionId:id, cancelled:true});
-    }, 10 * 60 * 1000);
-    timer?.unref();
-    this.pending.set(id, { request, view, timer });
+    this.pending.set(id, { view });
     this.emit(view);
   }
 
@@ -277,9 +202,6 @@ export class PocketBridge {
     this.closed = true;
     for (const socket of this.peers) socket.destroy();
     if (this.server?.listening) await new Promise((resolve) => this.server.close(resolve));
-    for (const { request, timer } of this.pending.values()) { clearTimeout(timer); if(!this.host) request.cancel(); }
     this.pending.clear();
-    if (this.acp) await this.acp.stop(this.sessionId).catch(() => {});
-    this.token?.fill(0);
   }
 }
