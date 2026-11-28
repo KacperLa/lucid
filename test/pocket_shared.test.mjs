@@ -163,7 +163,13 @@ test("Pocket discovers multiple sockets and shares prompts and permissions",{
     const send=msg=>socket.write(JSON.stringify(msg)+"\n");
     send({op:"hello",version:1,paneId:"w1:p2",herdrSession:"default",instance,after});
     const take=async pred=>{
-      for(;;){const line=await lines.next();assert.equal(line.done,false);const v=JSON.parse(line.value);if(pred(v))return v;}
+      for(let i=0;i<1000;i++){
+        const line=await lines.next();
+        assert.equal(line.done,false,"Pocket socket closed before the expected event arrived");
+        const v=JSON.parse(line.value);
+        if(pred(v))return v;
+      }
+      assert.fail("Pocket event was not observed within 1000 lines");
     };
     const hello=await take(x=>x.type==="hello");
     await take(x=>x.type==="synced");
