@@ -16,59 +16,55 @@ const PERMISSION_UNAVAILABLE_TOOL = "pocket-permission";
 const PERMISSION_UNAVAILABLE_TITLE = "Approval needs the Lucid terminal";
 const DETAIL_CHARS = 1000;
 const DETAIL_PATHS = 4;
-const DETAIL_DEPTH = 3;
-const DETAIL_KEYS = 12;
-const DETAIL_ITEMS = 8;
-const DETAIL_STRING = 300;
-const SECRET_KEY = /token|secret|password|passwd|api[-_]?key|authorization|cookie|credential/i;
+const DETAIL_PATH_CHARS = 200;
+// Only path-like keys may contribute preview text; every other rawInput value
+// (commands, content, queries, URLs, diffs) stays in the terminal.
+const DETAIL_PATH_KEYS = ["path", "file_path", "filePath", "filename", "file", "directory", "dir", "cwd"];
+const PREVIEW_KINDS = new Set(["read", "think"]);
 const clamp = (s, n) => typeof s === "string" ? s.slice(0, n) : "";
 const json = (value) => JSON.stringify(value) + "\n";
 
-// Bounded, redacted view of a tool call for the phone approval sheet.
-function sanitizeInput(value, depth, seen) {
-  if (value === null) return null;
-  const kind = typeof value;
-  if (kind === "string") return clamp(value, DETAIL_STRING);
-  if (kind === "number") return Number.isFinite(value) ? value : String(value);
-  if (kind === "boolean") return value;
-  if (kind === "bigint") return `${value}n`;
-  if (kind !== "object") return "[unserializable]";
-  if (seen.has(value)) return "[cycle]";
-  if (depth >= DETAIL_DEPTH) return Array.isArray(value) ? "[array]" : "[object]";
-  seen.add(value);
-  let out;
-  if (Array.isArray(value)) {
-    out = value.slice(0, DETAIL_ITEMS).map((item) => sanitizeInput(item, depth + 1, seen));
-  } else {
-    out = {};
-    let count = 0;
-    for (const [key, item] of Object.entries(value)) {
-      if (count++ >= DETAIL_KEYS) break;
-      out[clamp(key, 80)] = SECRET_KEY.test(key) ? "[redacted]" : sanitizeInput(item, depth + 1, seen);
-    }
+function previewPaths(toolCall) {
+  const candidates = [];
+  if (Array.isArray(toolCall?.locations)) {
+    for (const location of toolCall.locations) candidates.push(location?.path);
   }
-  seen.delete(value);
-  return out;
+  const raw = toolCall?.rawInput;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const key of DETAIL_PATH_KEYS) candidates.push(raw[key]);
+  }
+  const paths = [];
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string" || !candidate) continue;
+    if (!paths.includes(candidate)) paths.push(candidate);
+  }
+  return paths;
 }
 
+// Conservative view of a tool call for the phone approval sheet: reads show
+// their files, thoughts show their kind, everything else needs the terminal.
 export function summarizePermissionInput(toolCall) {
-  const lines = [];
-  if (typeof toolCall?.kind === "string" && toolCall.kind) lines.push(`kind: ${clamp(toolCall.kind, 60)}`);
-  const paths = (Array.isArray(toolCall?.locations) ? toolCall.locations : [])
-    .map((location) => clamp(location?.path, 200)).filter(Boolean).slice(0, DETAIL_PATHS);
-  if (paths.length) lines.push(`paths: ${paths.join(", ")}`);
-  if (toolCall?.rawInput !== undefined && toolCall.rawInput !== null) {
-    lines.push(`input: ${JSON.stringify(sanitizeInput(toolCall.rawInput, 0, new Set()))}`);
+  const kind = typeof toolCall?.kind === "string" && toolCall.kind ? clamp(toolCall.kind, 60) : "unknown";
+  if (!PREVIEW_KINDS.has(kind)) {
+    return { unavailable: true, reason: `${kind} actions need terminal review` };
   }
-  return clamp(lines.join("\n"), DETAIL_CHARS);
+  if (kind === "think") return { unavailable: false, detail: "kind: think" };
+  const paths = previewPaths(toolCall);
+  if (!paths.length) return { unavailable: true, reason: "No file path was provided" };
+  if (paths.length > DETAIL_PATHS) return { unavailable: true, reason: "Too many files to summarise" };
+  if (paths.some((p) => p.length > DETAIL_PATH_CHARS)) {
+    return { unavailable: true, reason: "A file path is too long to summarise" };
+  }
+  return { unavailable: false, detail: clamp(`kind: ${kind}\npaths: ${paths.join(", ")}`, DETAIL_CHARS) };
 }
 
 function permissionUnavailable(toolTitle, reason) {
+  const status = reason ? `${toolTitle} · ${reason}` : toolTitle;
   return {
     type: "progress",
     toolId: PERMISSION_UNAVAILABLE_TOOL,
     title: PERMISSION_UNAVAILABLE_TITLE,
-    status: clamp(reason || toolTitle || "Tool permission", 400),
+    status: clamp(status || "Tool permission", 400),
   };
 }
 
@@ -418,9 +414,14 @@ export class PocketBridge {
       this.emit(permissionUnavailable(toolTitle, "Duplicate approval options"));
       return;
     }
+    const preview = summarizePermissionInput(p.toolCall);
+    if (preview.unavailable) {
+      this.emit(permissionUnavailable(toolTitle, preview.reason));
+      return;
+    }
     const id = sharedId;
     const view = { type: "permission", permissionId: id, title: toolTitle,
-      detail: summarizePermissionInput(p.toolCall), options };
+      detail: preview.detail, options };
     this.pending.set(id, { view });
     this.emit(view);
   }

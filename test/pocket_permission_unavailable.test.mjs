@@ -10,8 +10,9 @@ function harness(t) {
   const bridge = new PocketBridge({ busy: true, sessionId: "s" }, path.join(dir, "pocket.sock"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const events = () => bridge.log.map((entry) => JSON.parse(entry.line));
-  const request = (options, title = "Edit file") => ({
-    params: { sessionId: "s", toolCall: { title }, options },
+  const request = (options, title = "Read file") => ({
+    params: { sessionId: "s", options,
+      toolCall: { title, kind: "read", locations: [{ path: "/work/app.mjs" }] } },
   });
   return { bridge, events, request };
 }
@@ -27,7 +28,7 @@ test("an approval without a one-time option is reported as needing the terminal"
     type: "progress",
     toolId: "pocket-permission",
     title: "Approval needs the Lucid terminal",
-    status: "Edit file",
+    status: "Read file",
     seq: 1,
   }]);
 });
@@ -41,7 +42,7 @@ test("duplicate option ids are reported as needing the terminal", (t) => {
   assert.equal(notice.type, "progress");
   assert.equal(notice.toolId, "pocket-permission");
   assert.equal(notice.title, "Approval needs the Lucid terminal");
-  assert.equal(notice.status, "Duplicate approval options");
+  assert.equal(notice.status, "Read file · Duplicate approval options");
   assert.equal(notice.seq, 1);
 });
 

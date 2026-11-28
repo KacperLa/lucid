@@ -63,7 +63,8 @@ const ALL_OPTION_KINDS = [
 ];
 
 function permissionRequest(options = ALL_OPTION_KINDS) {
-  return { params: { sessionId: SESSION_ID, toolCall: { title: "Run command" }, options } };
+  return { params: { sessionId: SESSION_ID, options,
+    toolCall: { title: "Run command", kind: "read", locations: [{ path: "/work/app.mjs" }] } } };
 }
 
 test("permissions expose only once options and keep id, name and kind", (t) => {

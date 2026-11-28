@@ -22,4 +22,4 @@ The SSH server must allow SFTP and local Unix-socket forwarding (`AllowStreamLoc
 
 For diagnostics, `lucid pocket list --root <dir>` inspects a registry other than the account's default.
 
-Both views share prompts, replies, progress, and one-time permissions. An approval decided in one view is closed in both. Direct, resumed, and permission-bypass sessions do not register.
+Both views share prompts, replies, progress, and one-time permissions. An approval decided in one view is closed in both. Approvals whose details cannot be summarized safely (edits, commands, fetches, and similar actions) are shown only in the Lucid terminal, with a notice in Pocket pointing there. Direct, resumed, and permission-bypass sessions do not register.
