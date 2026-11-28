@@ -101,7 +101,11 @@ export async function acquireFileLock(lockPath, { waitMs = LOCK_WAIT_MS } = {}) 
         throw new Error(`Pocket bridge registration is busy for this pane: stale lock ${lockPath} ` +
           `(pid ${held.pid} is not running); remove that file if no Lucid process uses this pane`);
       }
-      throw new Error("Pocket bridge registration is busy for this pane");
+      if (held) {
+        throw new Error(`Pocket bridge registration is busy for this pane: lock ${lockPath} is held by pid ${held.pid}`);
+      }
+      throw new Error(`Pocket bridge registration is busy for this pane: owner unknown for lock ${lockPath}; ` +
+        "if no Lucid process uses this pane, remove that file and restart Lucid");
     }
     await sleep(LOCK_POLL_MS);
   }
@@ -116,10 +120,15 @@ export async function releaseFileLock(lock) {
   catch (error) { if (error.code !== "ENOENT") throw error; }
 }
 
-export async function acquirePocketLock(socketPath, { platform = process.platform, waitMs = LOCK_WAIT_MS } = {}) {
-  return abstractPlatforms.has(platform)
-    ? acquireAbstractLock(socketPath, waitMs)
-    : acquireFileLock(`${socketPath}.lock`, { waitMs });
+export async function acquirePocketLock(socketPath, {
+  platform = process.platform, nodeVersion = process.versions.node, waitMs = LOCK_WAIT_MS,
+} = {}) {
+  if (!abstractPlatforms.has(platform)) return acquireFileLock(`${socketPath}.lock`, { waitMs });
+  const [major, minor] = nodeVersion.split(".").map(Number);
+  if (!(major > 20 || (major === 20 && minor >= 8))) {
+    throw new Error(`Pocket chat on ${platform} requires Node.js 20.8.0 or newer (running ${nodeVersion})`);
+  }
+  return acquireAbstractLock(socketPath, waitMs);
 }
 
 export async function releasePocketLock(lock) {
