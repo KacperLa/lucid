@@ -33,7 +33,7 @@ function printHelp() {
 Usage:
   lucid [options]
   lucid bg ["<prompt>"]         Start a background task or list live background sessions
-  lucid --pocket-port PORT --pocket-token-file FILE   Enable shared Pocket chat
+  lucid --pocket-socket PATH          Enable shared Pocket chat over a private Unix socket
   lucid pocket --help          Start a private ACP chat bridge
   lucid bg stop <id|all>        Stop one or all background sessions
 

@@ -5,6 +5,7 @@ import { AcpClient, hotSwapAcpClient } from "./client.mjs";
 import { resolveAgyDataDir, saveAgyOrchestratorSettings } from "./agy_state.mjs";
 import { ensureSecureBgDir, removeBgFiles, writeBgMeta } from "./bg_registry.mjs";
 import { PocketBridge } from "./pocket_bridge.mjs";
+import { validPocketPane } from "./pocket_socket.mjs";
 import { createPocketCredential } from "./pocket_cli.mjs";
 import { autoApprovePermission } from "./permissions.mjs";
 import {
@@ -236,6 +237,12 @@ export class SessionHost {
     if(!this.pocketOptions) return;
     if(this.initResult?.protocolVersion!==1) throw new Error("Pocket requires an ACP v1 agent");
     if(this.bypassPermissions || this.launchBypass) throw new Error("Pocket requires interactive permissions");
+    if (this.pocketOptions.socketPath) {
+      if (!validPocketPane(process.env.HERDR_PANE_ID)) throw new Error("Launch shared Lucid inside a Herdr pane");
+      this.pocket = new PocketBridge(null, null, undefined, this, this.pocketOptions.socketPath);
+      await this.pocket.listen();
+      return;
+    }
     const {token,file}=createPocketCredential(this.pocketOptions.tokenFile);
     this.pocketFile=file;
     this.pocket=new PocketBridge(null,token,this.pocketOptions.port,this);
@@ -811,9 +818,14 @@ export class SessionHost {
   }
 
   publishPocketSession() {
-    if (!this.pocketFile || !this.sessionId) return;
-    const paneId=/^[A-Za-z0-9]+:p[A-Za-z0-9]+$/.test(process.env.HERDR_PANE_ID || "")?process.env.HERDR_PANE_ID:"";
+    if (!this.pocket || !this.sessionId) return;
+    const paneId=validPocketPane(process.env.HERDR_PANE_ID)?process.env.HERDR_PANE_ID:"";
     const label=String(this.launchSpec.name || "Lucid ACP").slice(0,100);
+    if (this.pocket.socketPath) {
+      if (paneId) this.pocket.sessionMetadata = { version:1, paneId,label };
+      return;
+    }
+    if (!this.pocketFile) return;
     const metadata=this.pocketFile+".session";
     fs.writeFileSync(metadata,JSON.stringify({paneId,label}),{mode:0o600,flag:"wx"});
     this.pocketMetadata=metadata;

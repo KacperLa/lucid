@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
 import net from "node:net";
+import fs from "node:fs";
+import { privatePocketSocketPath } from "./pocket_socket.mjs";
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,90}$/;
 const TOKEN = /^[0-9a-f]{64}$/;
@@ -33,11 +35,14 @@ function publicUpdate(update) {
 }
 
 export class PocketBridge {
-  constructor(acp, token, port = 8788, host = null) {
-    if (!TOKEN.test(token) || !Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid bridge settings");
+  constructor(acp, token, port = 8788, host = null, socketPath = null) {
+    if (socketPath ? (!host || token !== null) : (typeof token !== "string" || !TOKEN.test(token) ||
+        !Number.isInteger(port) || port < 0 || port > 65535)) throw new Error("Invalid bridge settings");
+    this.socketPath = socketPath === null ? null : privatePocketSocketPath(socketPath);
+    this.sessionMetadata = null;
     this.acp = acp;
     this.host = host;
-    this.token = Buffer.from(token, "ascii");
+    this.token = this.socketPath ? null : Buffer.from(token, "ascii");
     this.port = port;
     this.instance = crypto.randomUUID();
     this.sequence = 0;
@@ -75,13 +80,22 @@ export class PocketBridge {
   }
 
   async listen() {
-        this.server = net.createServer((socket) => this.accept(socket));
-        await new Promise((resolve, reject) => {
-          this.server.once("error", reject);
-          this.server.listen({ host: "127.0.0.1", port: this.port }, resolve);
-        });
+    this.server = net.createServer((socket) => this.accept(socket));
+    const address = this.socketPath || { host: "127.0.0.1", port: this.port };
+    await new Promise((resolve, reject) => {
+      this.server.once("error", reject);
+      this.server.listen(address, () => {
+        this.server.off("error", reject);
         this.server.on("error", () => this.close().catch(() => {}));
-        return this.server.address().port;
+        resolve();
+      });
+    });
+    if (this.socketPath) {
+      try { fs.chmodSync(this.socketPath, 0o600); }
+      catch (error) { await this.close(); throw error; }
+      return this.socketPath;
+    }
+    return this.server.address().port;
   }
 
   get busy() { return this.host ? this.host.busy : this.running; }
@@ -146,8 +160,16 @@ export class PocketBridge {
         buffer = Buffer.alloc(0);
         if (!msg || typeof msg !== "object" || Array.isArray(msg)) { socket.destroy(); return; }
         if (!authenticated) {
-          if (msg.op !== "hello" || msg.version !== 1 || typeof msg.token !== "string" ||
-              !TOKEN.test(msg.token) || !crypto.timingSafeEqual(Buffer.from(msg.token, "ascii"), this.token)) {
+          if (this.socketPath && msg.op === "describe" && msg.version === 1) {
+            // Discovery neither subscribes nor replaces an active Pocket connection.
+            socket.end(json(this.sessionMetadata ?? {type:"error",error:"session_unavailable"}));
+            return;
+          }
+          const validAccess = this.socketPath
+            ? this.sessionMetadata !== null && msg.paneId === this.sessionMetadata.paneId
+            : typeof msg.token === "string" && TOKEN.test(msg.token) &&
+                crypto.timingSafeEqual(Buffer.from(msg.token, "ascii"), this.token);
+          if (msg.op !== "hello" || msg.version !== 1 || !validAccess) {
             socket.end(json({type:"error",error:"authentication_failed"})); return;
           }
           clearTimeout(deadline);
@@ -254,10 +276,10 @@ export class PocketBridge {
     if (this.closed) return;
     this.closed = true;
     for (const socket of this.peers) socket.destroy();
-    if (this.server?.listening) this.server.close();
+    if (this.server?.listening) await new Promise((resolve) => this.server.close(resolve));
     for (const { request, timer } of this.pending.values()) { clearTimeout(timer); if(!this.host) request.cancel(); }
     this.pending.clear();
     if (this.acp) await this.acp.stop(this.sessionId).catch(() => {});
-    this.token.fill(0);
+    this.token?.fill(0);
   }
 }
