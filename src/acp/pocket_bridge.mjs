@@ -4,7 +4,10 @@ import fs from "node:fs";
 import { privatePocketSocketPath } from "./pocket_socket.mjs";
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,90}$/;
-const MAX_INPUT = 20_000;
+const PROMPT_CHARS = 12_000;
+// 12k code units can be 36 KB of UTF-8, and JSON control-character escaping
+// doubles that to 72 KB; 2x headroom keeps every legal prompt line under the cap.
+const MAX_LINE_BYTES = PROMPT_CHARS * 6 * 2;
 const MAX_LOG_BYTES = 6 * 1024 * 1024;
 const MAX_LOG_EVENTS = 1200;
 const MAX_REQUESTS = 4096;
@@ -73,7 +76,7 @@ export class PocketBridge {
   }
 
   mirrorPrompt(text, requestId) {
-    this.emit({ type:"user", id:requestId, text:clamp(text,12000) });
+    this.emit({ type:"user", id:requestId, text:clamp(text,PROMPT_CHARS) });
   }
 
   mirrorDone(reason) { this.emit({type:"done",reason:clamp(reason,90) || "end_turn"}); }
@@ -117,7 +120,7 @@ export class PocketBridge {
       for (let start = 0; start < data.length;) {
         const newline = data.indexOf(10, start);
         const end = newline < 0 ? data.length : newline;
-        if (buffer.length + end - start > MAX_INPUT) { socket.destroy(); return; }
+        if (buffer.length + end - start > MAX_LINE_BYTES) { socket.destroy(); return; }
         buffer = Buffer.concat([buffer, data.subarray(start, end)]);
         if (newline < 0) return;
         start = newline + 1;
@@ -161,7 +164,7 @@ export class PocketBridge {
     const reply = (ok, error) => this.write(socket, { type: "ack", id, ok, error });
     if (typeof id !== "string" || !SAFE_ID.test(id) || msg.instance !== this.instance) return reply(false, "wrong_session");
     if (msg.op === "prompt") {
-      if (typeof msg.text !== "string" || !msg.text.trim() || msg.text.length > 12000) return reply(false, "invalid_prompt");
+      if (typeof msg.text !== "string" || !msg.text.trim() || msg.text.length > PROMPT_CHARS) return reply(false, "invalid_prompt");
       const hash = crypto.createHash("sha256").update(msg.text).digest("hex");
       const previous = this.requests.get(id);
       if (previous) return reply(previous === hash, previous === hash ? undefined : "request_id_reused");
