@@ -155,8 +155,6 @@ export class PocketBridge {
         await this.reclaimStaleSocket();
         await this.bind();
       }
-      try { fs.chmodSync(this.socketPath, 0o600); }
-      catch (error) { await this.close(); throw error; }
     } finally {
       await releasePocketLock(lock);
     }
@@ -170,6 +168,9 @@ export class PocketBridge {
       await new Promise((resolve, reject) => {
         server.once("error", reject);
         server.once("listening", () => {
+          // Shrink the pre-chmod window; the 0700 parent dir already guards the path.
+          try { fs.chmodSync(this.socketPath, 0o600); }
+          catch (error) { server.off("error", reject); reject(error); return; }
           server.off("error", reject);
           resolve();
         });
@@ -193,7 +194,10 @@ export class PocketBridge {
       if (error.code === "ENOENT") return;
       throw error;
     }
-    privatePocketSocketPath(this.socketPath, {existing: true});
+    // A crash between bind and chmod can leave an owned socket with a mode
+    // other than 0600; the 0700 parent dir makes that leftover safe to reclaim.
+    // Liveness is still checked below, so a live socket is never touched.
+    privatePocketSocketPath(this.socketPath, {existing: "reclaim"});
     const state = await probeSocket(this.socketPath);
     if (state === SOCKET_PROBE.live) throw new Error("Pocket bridge is already running for this pane");
     if (state !== SOCKET_PROBE.dead) throw new Error("Could not verify the Pocket socket is stale for this pane");

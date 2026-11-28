@@ -31,7 +31,10 @@ export function privatePocketSocketPath(value, { existing = false } = {}) {
   if (Buffer.byteLength(socket) > 103) throw new Error("Pocket socket path is too long");
   if (existing) {
     const entry = fs.lstatSync(socket);
-    if (!entry.isSocket() || entry.uid !== uid || (entry.mode & 0o777) !== 0o600) {
+    // Reclaim tolerates a non-0600 mode because the 0700 parent already guards
+    // the path; live sockets elsewhere still require exactly 0600.
+    const mode = existing === "reclaim" ? null : (entry.mode & 0o777);
+    if (!entry.isSocket() || entry.uid !== uid || (mode !== null && mode !== 0o600)) {
       throw new Error("Unsafe Pocket socket");
     }
   }

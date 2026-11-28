@@ -154,6 +154,63 @@ test("concurrent listen calls on one path have exactly one winner", { skip: proc
   assert.deepEqual(readdirSync(path.dirname(socketPath)), [path.basename(socketPath)]);
 });
 
+// Binds under a restrictive umask and never chmods, reproducing a crash
+// between bind and chmod that leaves an owned 0700 socket behind.
+const umaskBindHelper = `
+process.umask(0o077);
+const net=require("node:net");
+const server=net.createServer();
+server.listen(process.argv[1],()=>{
+  process.stdout.write("listening\\n");
+});
+setInterval(()=>{},1000);
+`;
+
+async function spawnUmaskSocket(t, socketPath) {
+  const child = spawn(process.execPath, ["-e", umaskBindHelper, socketPath]);
+  t.after(() => { try { child.kill("SIGKILL"); } catch {} });
+  child.stdout.setEncoding("utf8");
+  let out = "";
+  for await (const chunk of child.stdout) {
+    out += chunk;
+    if (out.includes("listening")) break;
+  }
+  assert.equal(lstatSync(socketPath).isSocket(), true);
+  assert.equal(lstatSync(socketPath).mode & 0o777, 0o700);
+  return child;
+}
+
+test("a stale pre-chmod socket is reclaimed and becomes 0600", { skip: process.platform === "win32" }, async (t) => {
+  const socketPath = setup(t);
+  const child = await spawnUmaskSocket(t, socketPath);
+  child.kill("SIGKILL");
+  await once(child, "exit");
+
+  const bridge = new PocketBridge(host, socketPath);
+  t.after(() => bridge.close());
+  assert.equal(await bridge.listen(), socketPath);
+  assert.equal(lstatSync(socketPath).mode & 0o777, 0o600);
+  await bridge.close();
+  assert.equal(existsSync(socketPath), false);
+});
+
+test("a live pre-chmod socket is refused and left untouched", { skip: process.platform === "win32" }, async (t) => {
+  const socketPath = setup(t);
+  await spawnUmaskSocket(t, socketPath);
+  const before = lstatSync(socketPath);
+
+  const rival = new PocketBridge(host, socketPath);
+  await assert.rejects(() => rival.listen(), /already running for this pane/);
+  await rival.close();
+
+  const after = lstatSync(socketPath);
+  assert.equal(after.isSocket(), true);
+  assert.equal(after.mode & 0o777, 0o700);
+  assert.equal(after.dev, before.dev);
+  assert.equal(after.ino, before.ino);
+  assert.deepEqual(readdirSync(path.dirname(socketPath)), [path.basename(socketPath)]);
+});
+
 const bridgeFixture = new URL("../src/acp/pocket_bridge.mjs", import.meta.url).href;
 
 // A second Lucid process contends for the same stale socket. Both print their
