@@ -11,8 +11,20 @@ const MAX_LINE_BYTES = PROMPT_CHARS * 6 * 2;
 const MAX_LOG_BYTES = 6 * 1024 * 1024;
 const MAX_LOG_EVENTS = 1200;
 const MAX_REQUESTS = 4096;
+export const MAX_PENDING_PERMISSIONS = 8;
+const PERMISSION_UNAVAILABLE_TOOL = "pocket-permission";
+const PERMISSION_UNAVAILABLE_TITLE = "Approval needs the Lucid terminal";
 const clamp = (s, n) => typeof s === "string" ? s.slice(0, n) : "";
 const json = (value) => JSON.stringify(value) + "\n";
+
+function permissionUnavailable(toolTitle, reason) {
+  return {
+    type: "progress",
+    toolId: PERMISSION_UNAVAILABLE_TOOL,
+    title: PERMISSION_UNAVAILABLE_TITLE,
+    status: clamp(reason || toolTitle || "Tool permission", 400),
+  };
+}
 
 function socketIsLive(socketPath) {
   return new Promise((resolve) => {
@@ -213,14 +225,26 @@ export class PocketBridge {
 
   permission(request, sharedId = null) {
     const p = request.params;
-    if (!this.busy || p?.sessionId !== this.host.sessionId || this.pending.size >= 8) return;
+    if (!this.busy || p?.sessionId !== this.host.sessionId) return;
+    const toolTitle = clamp(p.toolCall?.title, 500) || "Tool permission";
+    if (this.pending.size >= MAX_PENDING_PERMISSIONS) {
+      this.emit(permissionUnavailable(toolTitle, "Too many approvals are pending"));
+      return;
+    }
     const options = (Array.isArray(p.options) ? p.options : []).slice(0, 24)
       .filter((item) => item && typeof item.optionId === "string" && item.optionId.length <= 128 &&
         ["allow_once", "reject_once"].includes(item.kind))
       .map((item) => ({ id: item.optionId, name: clamp(item.name, 160), kind: item.kind }));
-    if (!options.length || new Set(options.map(x => x.id)).size !== options.length) return;
+    if (!options.length) {
+      this.emit(permissionUnavailable(toolTitle));
+      return;
+    }
+    if (new Set(options.map(x => x.id)).size !== options.length) {
+      this.emit(permissionUnavailable(toolTitle, "Duplicate approval options"));
+      return;
+    }
     const id = sharedId;
-    const view = { type: "permission", permissionId: id, title: clamp(p.toolCall?.title, 500) || "Tool permission", options };
+    const view = { type: "permission", permissionId: id, title: toolTitle, options };
     this.pending.set(id, { view });
     this.emit(view);
   }
