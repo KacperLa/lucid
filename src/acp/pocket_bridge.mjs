@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import net from "node:net";
 import fs from "node:fs";
 import { privatePocketSocketPath } from "./pocket_socket.mjs";
+import { acquirePocketLock, releasePocketLock } from "./pocket_lock.mjs";
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,90}$/;
 const PROMPT_CHARS = 12_000;
@@ -69,9 +70,6 @@ function permissionUnavailable(toolTitle, reason) {
 }
 
 const PROBE_TIMEOUT_MS = 500;
-const LOCK_POLL_MS = 50;
-const LOCK_WAIT_MS = 3000;
-const LOCK_STALE_MS = 10_000;
 const SOCKET_PROBE = Object.freeze({live:"live", dead:"dead", uncertain:"uncertain"});
 
 // Only a refused or missing socket proves that no listener holds it. A timeout,
@@ -103,78 +101,8 @@ function closeServer(server) {
   return new Promise((resolve) => server.close(() => resolve()));
 }
 
-function processIsAlive(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; }
-  catch (error) { return error.code === "EPERM"; }
-}
-
-function readLock(lockPath) {
-  const stat = fs.lstatSync(lockPath);
-  let text = "";
-  try { text = fs.readFileSync(lockPath, "utf8").trim(); }
-  catch (error) { if (error.code !== "EACCES" && error.code !== "EISDIR") throw error; }
-  const pid = /^\d+$/.test(text) ? Number(text) : null;
-  return { stat, pid, ageMs: Date.now() - stat.mtimeMs };
-}
-
 function sameEntry(a, stat) {
   return stat && stat.dev === a.dev && stat.ino === a.ino;
-}
-
-// Serializes takeover and rebinding per pane across Lucid processes.
-async function acquireLock(lockPath) {
-  const deadline = Date.now() + LOCK_WAIT_MS;
-  for (;;) {
-    let fd;
-    try {
-      fd = fs.openSync(lockPath, "wx", 0o600);
-    } catch (error) {
-      if (error.code !== "EEXIST") throw error;
-      fd = null;
-    }
-    if (fd !== null) {
-      try {
-        fs.fchmodSync(fd, 0o600);
-        fs.writeSync(fd, String(process.pid));
-        const stat = fs.fstatSync(fd);
-        return { path: lockPath, dev: stat.dev, ino: stat.ino };
-      } catch (error) {
-        try { fs.unlinkSync(lockPath); } catch {}
-        throw error;
-      } finally {
-        fs.closeSync(fd);
-      }
-    }
-    let held;
-    try { held = readLock(lockPath); }
-    catch (error) {
-      if (error.code === "ENOENT") continue;
-      throw error;
-    }
-    if (held.stat.isFile() &&
-        (held.pid === null ? held.ageMs >= LOCK_STALE_MS : !processIsAlive(held.pid))) {
-      try {
-        const stat = fs.lstatSync(lockPath);
-        if (sameEntry(held.stat, stat)) fs.unlinkSync(lockPath);
-      } catch (error) {
-        if (error.code !== "ENOENT") throw error;
-      }
-      continue;
-    }
-    if (Date.now() >= deadline) throw new Error("Pocket bridge registration is busy for this pane");
-    await new Promise((resolve) => setTimeout(resolve, LOCK_POLL_MS));
-  }
-}
-
-function releaseLock(lock) {
-  if (!lock) return;
-  try {
-    const stat = fs.lstatSync(lock.path);
-    if (sameEntry(lock, stat)) fs.unlinkSync(lock.path);
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
 }
 
 function publicUpdate(update) {
@@ -218,7 +146,7 @@ export class PocketBridge {
   }
 
   async listen() {
-    const lock = await acquireLock(`${this.socketPath}.lock`);
+    const lock = await acquirePocketLock(this.socketPath);
     try {
       try {
         await this.bind();
@@ -230,7 +158,7 @@ export class PocketBridge {
       try { fs.chmodSync(this.socketPath, 0o600); }
       catch (error) { await this.close(); throw error; }
     } finally {
-      releaseLock(lock);
+      await releasePocketLock(lock);
     }
     return this.socketPath;
   }

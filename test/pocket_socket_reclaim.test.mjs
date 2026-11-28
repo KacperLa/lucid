@@ -6,8 +6,9 @@ import net from "node:net";
 import { EventEmitter, once } from "node:events";
 import { spawn } from "node:child_process";
 import { test } from "node:test";
-import { isPocketSocketName, makePocketSocketPath } from "../src/acp/pocket_socket.mjs";
+import { makePocketSocketPath } from "../src/acp/pocket_socket.mjs";
 import { PocketBridge, classifySocketProbe } from "../src/acp/pocket_bridge.mjs";
+import { abstractLockAddress, acquireFileLock, acquirePocketLock, releaseFileLock, releasePocketLock } from "../src/acp/pocket_lock.mjs";
 
 const host = { busy: false, scheduleIdleCheck() {} };
 
@@ -153,15 +154,147 @@ test("concurrent listen calls on one path have exactly one winner", { skip: proc
   assert.deepEqual(readdirSync(path.dirname(socketPath)), [path.basename(socketPath)]);
 });
 
-test("a stale lock left by a dead pid is recovered", { skip: process.platform === "win32" }, async (t) => {
-  const socketPath = setup(t);
-  const lockPath = `${socketPath}.lock`;
-  assert.equal(isPocketSocketName(path.basename(lockPath)), false);
-  writeFileSync(lockPath, "999999999", { mode: 0o600 });
+const bridgeFixture = new URL("../src/acp/pocket_bridge.mjs", import.meta.url).href;
 
-  const bridge = new PocketBridge(host, socketPath);
-  t.after(() => bridge.close());
-  assert.equal(await bridge.listen(), socketPath);
+// A second Lucid process contends for the same stale socket. Both print their
+// listen outcome and stay alive so the loser cannot take over a released socket.
+const contender = `
+(async () => {
+  const { PocketBridge } = await import(process.argv[2]);
+  const bridge = new PocketBridge({ busy: false, scheduleIdleCheck() {} }, process.argv[1]);
+  try {
+    await bridge.listen();
+    process.stdout.write("BOUND\\n");
+    await new Promise((resolve) => process.stdin.once("data", resolve));
+    await bridge.close();
+    process.exit(0);
+  } catch (error) {
+    process.stdout.write("FAILED " + error.message + "\\n");
+    await bridge.close();
+    process.exit(1);
+  }
+})();
+`;
+
+function spawnContender(socketPath) {
+  const child = spawn(process.execPath, ["-e", contender, socketPath, bridgeFixture],
+    { stdio: ["pipe", "pipe", "inherit"] });
+  child.stdout.setEncoding("utf8");
+  return child;
+}
+
+function awaitOutcome(child) {
+  return new Promise((resolve) => {
+    let out = "";
+    child.stdout.on("data", (chunk) => {
+      out += chunk;
+      if (/^(BOUND|FAILED)\b/m.test(out) && out.includes("\n")) resolve(out);
+    });
+    child.once("exit", () => resolve(out));
+  });
+}
+
+test("separate processes contending for one stale socket have exactly one winner",
+  { skip: process.platform === "win32" }, async (t) => {
+    const socketPath = setup(t);
+    await staleSocket(t, socketPath);
+    const first = spawnContender(socketPath);
+    const second = spawnContender(socketPath);
+    t.after(() => { for (const child of [first, second]) { try { child.kill("SIGKILL"); } catch {} } });
+
+    const [a, b] = await Promise.all([awaitOutcome(first), awaitOutcome(second)]);
+    const results = [a, b];
+    assert.equal(results.filter((out) => /^BOUND/m.test(out)).length, 1);
+    const failed = results.find((out) => /^FAILED/m.test(out));
+    assert.match(failed, /already running for this pane|registration is busy for this pane/);
+
+    assert.equal(lstatSync(socketPath).isSocket(), true);
+    assert.equal(lstatSync(socketPath).mode & 0o777, 0o600);
+    assert.deepEqual(readdirSync(path.dirname(socketPath)), [path.basename(socketPath)]);
+
+    const winner = /^BOUND/m.test(a) ? first : second;
+    winner.stdin.write("release\n");
+    await once(winner, "exit");
+  });
+
+test("the kernel releases an abstract lock when its holder is killed", { skip: process.platform !== "linux" }, async (t) => {
+  const socketPath = setup(t);
+  const lockModule = new URL("../src/acp/pocket_lock.mjs", import.meta.url).href;
+  const holder = spawn(process.execPath, ["-e", `
+(async () => {
+  const { acquirePocketLock } = await import(process.argv[2]);
+  await acquirePocketLock(process.argv[1]);
+  process.stdout.write("LOCKED\\n");
+  setInterval(() => {}, 1000);
+})();
+`, socketPath, lockModule], { stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => { try { holder.kill("SIGKILL"); } catch {} });
+  holder.stdout.setEncoding("utf8");
+  let out = "";
+  for await (const chunk of holder.stdout) {
+    out += chunk;
+    if (out.includes("LOCKED")) break;
+  }
+  holder.kill("SIGKILL");
+  await once(holder, "exit");
+
+  const lock = await acquirePocketLock(socketPath, { waitMs: 1000 });
+  await releasePocketLock(lock);
+});
+
+test("different pane sockets hold abstract locks concurrently", { skip: process.platform !== "linux" }, async (t) => {
+  const firstPath = setup(t);
+  const dir = mkdtempSync(path.join(tmpdir(), "lucid-lock-other-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const secondPath = makePocketSocketPath("w1:p3", "default", path.join(dir, ".lucid-pocket"));
+  assert.notEqual(abstractLockAddress(firstPath), abstractLockAddress(secondPath));
+
+  const first = await acquirePocketLock(firstPath);
+  const second = await acquirePocketLock(secondPath);
+  await releasePocketLock(first);
+  await releasePocketLock(second);
+});
+
+test("file lock fallback never removes a lock with another token", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "lucid-file-lock-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = path.join(dir, "pane.lock");
+  const lock = await acquireFileLock(lockPath, { waitMs: 100 });
+  assert.equal(lstatSync(lockPath).mode & 0o777, 0o600);
+
+  // Simulate another owner replacing the lock while the old inode is reused.
+  const replacement = `${"b".repeat(32)} ${process.pid}\n`;
+  const original = lstatSync(lockPath);
+  writeFileSync(lockPath, replacement, { mode: 0o600 });
+  const realLstat = fs.lstatSync;
+  t.mock.method(fs, "lstatSync", (target, ...rest) =>
+    target === lockPath ? original : realLstat(target, ...rest));
+
+  await releaseFileLock(lock);
+  assert.equal(readFileSync(lockPath, "utf8"), replacement);
+});
+
+test("file lock fallback fails closed on a dead holder without deleting its lock", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "lucid-file-lock-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = path.join(dir, "pane.lock");
+  const stale = `${"a".repeat(32)} 999999999\n`;
+  writeFileSync(lockPath, stale, { mode: 0o600 });
+
+  await assert.rejects(() => acquireFileLock(lockPath, { waitMs: 80 }),
+    /registration is busy for this pane: stale lock .*remove that file/);
+  assert.equal(readFileSync(lockPath, "utf8"), stale);
+});
+
+test("file lock fallback waits for a live holder and releases its own lock", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "lucid-file-lock-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lockPath = path.join(dir, "pane.lock");
+  const lock = await acquireFileLock(lockPath, { waitMs: 100 });
+  await assert.rejects(() => acquireFileLock(lockPath, { waitMs: 80 }),
+    /registration is busy for this pane/);
+  assert.equal(existsSync(lockPath), true);
+
+  await releaseFileLock(lock);
   assert.equal(existsSync(lockPath), false);
-  assert.equal(lstatSync(socketPath).mode & 0o777, 0o600);
 });
