@@ -42,7 +42,7 @@ export const isPocketSocketName = (name) => /^p2-[0-9a-f]{20}\.sock$/.test(name)
 const hash = (value) => crypto.createHash("sha256").update(value,"utf8").digest("hex");
 
 export function normalizePocketHerdrSession(value) {
-  if (value === undefined || value === "" || value === "default") return "default";
+  if (value === undefined || value === null || value === "" || value === "default") return "default";
   if (typeof value !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(value) ||
       value === "." || value === ".." || value.startsWith("-")) throw new Error("Invalid Herdr session");
   return value;

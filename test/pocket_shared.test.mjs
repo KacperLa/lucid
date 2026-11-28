@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, existsSync, lstatSync, chmodSync, readdirSync, 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { makePocketSocketPath, pocketPaneIndex, privatePocketSocketPath, isPocketSocketName } from "../src/acp/pocket_socket.mjs";
+import { makePocketSocketPath, normalizePocketHerdrSession, pocketPaneIndex, privatePocketSocketPath, isPocketSocketName } from "../src/acp/pocket_socket.mjs";
 import { PocketBridge } from "../src/acp/pocket_bridge.mjs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -223,6 +223,8 @@ test("Unix Pocket rejects permissive directories, symlinks and non-sockets",{ski
 test("pane index is stable across launches and separated by pane and Herdr session",()=>{
   const a=pocketPaneIndex("default","w1:p2");
   assert.equal(a,pocketPaneIndex(undefined,"w1:p2"));
+  assert.equal(a,pocketPaneIndex(null,"w1:p2"));
+  assert.equal(normalizePocketHerdrSession(null),"default");
   assert.notEqual(a,pocketPaneIndex("work","w1:p2"));
   assert.notEqual(a,pocketPaneIndex("default","w1:p3"));
   assert.throws(()=>pocketPaneIndex("bad/name","w1:p2"));
