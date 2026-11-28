@@ -744,7 +744,7 @@ export class SessionHost {
           await this.publishPocketSession();
           this.captureSessionMeta(created);
           this.flushMetaNow();
-          this.reply(socket, id, created);
+          this.reply(socket, id, { ...created, pocketError: this.pocketError || "" });
           return;
         }
         case "loadSession":

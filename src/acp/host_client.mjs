@@ -269,8 +269,10 @@ export class HostAcpClient extends EventEmitter {
     return this.request("listSessions", { cwd }, 15000);
   }
 
-  createSession(cwd, additionalDirectories = []) {
-    return this.request("createSession", { cwd, additionalDirectories }, 30000);
+  async createSession(cwd, additionalDirectories = []) {
+    const result = await this.request("createSession", { cwd, additionalDirectories }, 30000);
+    if (typeof result?.pocketError === "string") this.pocketError = result.pocketError;
+    return result;
   }
 
   loadSession(sessionId, cwd) {

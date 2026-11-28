@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -105,4 +105,43 @@ test("HostAcpClient exposes plain-object errorData as err.data", () => {
   assert.equal(err.code, HOST_POCKET_BUSY);
   assert.deepEqual(err.data, { activePromptCount: 4 });
   assert.equal(rejectingClient([1, 2]).data, undefined);
+});
+
+test("a deferred Pocket bind failure reaches the createSession reply", { skip: process.platform === "win32" }, async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "lucid-host-bind-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const host = new SessionHost({
+    hostId: "pocket-bind",
+    socketPath: path.join(dir, "h.sock"),
+    bgDir: dir,
+    cwd: dir,
+    launchSpec: { name: "Mock ACP", command: process.execPath, args: ["-e", ""] },
+    pocket: { paneId: "w1:p2", herdrSession: "default", root: path.join(dir, ".lucid-pocket") },
+  });
+  host.initResult = { protocolVersion: 1 };
+  host.preparePocket();
+  assert.equal(host.pocketError, "");
+  // A regular file at the socket path makes the deferred listen fail without
+  // letting a real bridge bind.
+  writeFileSync(host.pocket.socketPath, "not a socket");
+  host.acp.createSession = async () => ({ sessionId: "s1" });
+
+  const socket = fakeSocket();
+  await host.handleClientMessage(socket, JSON.stringify({ id: 1, op: "createSession", cwd: dir }));
+  assert.equal(socket.replies.length, 1);
+  assert.equal(socket.replies[0].result.sessionId, "s1");
+  assert.match(socket.replies[0].result.pocketError, /Unsafe Pocket socket/);
+  assert.match(host.pocketError, /Unsafe Pocket socket/);
+});
+
+test("HostAcpClient copies a createSession pocketError onto the client", async () => {
+  const client = new HostAcpClient({ hostId: "h", socketPath: "/nonexistent" });
+  client.request = async (op) => {
+    assert.equal(op, "createSession");
+    return { sessionId: "s1", pocketError: "Pocket bind failed" };
+  };
+  const result = await client.createSession("/tmp");
+  assert.equal(result.sessionId, "s1");
+  assert.equal(client.pocketError, "Pocket bind failed");
 });
