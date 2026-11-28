@@ -37,7 +37,8 @@ export function privatePocketSocketPath(value, { existing = false } = {}) {
 export const validPocketPane = (value) => typeof value === "string" && /^[A-Za-z0-9]{1,40}:p[A-Za-z0-9]{1,40}$/.test(value);
 
 
-export const pocketRegistryDir = () => path.join(os.homedir(), ".lucid-pocket");
+// Pocket resolves it from the account's passwd home (what SFTP reports), not $HOME.
+export const pocketRegistryDir = () => path.join(os.userInfo().homedir, ".lucid-pocket");
 export const isPocketSocketName = (name) => /^p2-[0-9a-f]{20}\.sock$/.test(name);
 const hash = (value) => crypto.createHash("sha256").update(value,"utf8").digest("hex");
 

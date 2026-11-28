@@ -10,6 +10,8 @@ The interactive TUI starts normally. A fresh hosted ACP v1 session also register
 
 Pocket reads the registry using SFTP over its already authenticated SSH connection. The filename carries a short hash of the Herdr session name and full pane ID, plus a per-launch suffix. That lets Pocket identify a candidate without opening every socket. When an agent is tapped, Pocket verifies the selected socket’s session and pane and checks both again when opening chat. A missing match opens the terminal; failed or ambiguous verification asks you to retry. **Spaces** always opens the TUI.
 
-The SSH server must allow SFTP and local Unix-socket forwarding (`AllowStreamLocalForwarding local` or `yes`). The registry is `~/.lucid-pocket` (mode 0700); sockets are mode 0600. Use Pocket Beta 27 or later with pane-indexed sockets. Restart Lucid sessions launched with the older fork to get indexed discovery. If multiple live Lucid instances claim the same Herdr pane, close the duplicate before retrying.
+The SSH server must allow SFTP and local Unix-socket forwarding (`AllowStreamLocalForwarding local` or `yes`). The registry is `.lucid-pocket` (mode 0700) in the account's home directory — the passwd home that SFTP reports, not `$HOME` — and sockets are mode 0600. Use Pocket Beta 27 or later with pane-indexed sockets. Restart Lucid sessions launched with the older fork to get indexed discovery. If multiple live Lucid instances claim the same Herdr pane, close the duplicate before retrying.
+
+For diagnostics, `lucid pocket list --root <dir>` inspects a registry other than the account's default.
 
 Both views share prompts, replies, progress, and one-time permissions. An approval decided in one view is closed in both. Direct, resumed, and permission-bypass sessions do not register.

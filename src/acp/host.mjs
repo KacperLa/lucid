@@ -242,7 +242,7 @@ export class SessionHost {
         this.initResult?.protocolVersion !== 1 || this.bypassPermissions || this.launchBypass) return;
     try {
       this.pocketHerdrSession=normalizePocketHerdrSession(this.pocketOptions?.herdrSession);
-      this.pocket = new PocketBridge(this, makePocketSocketPath(paneId,this.pocketHerdrSession));
+      this.pocket = new PocketBridge(this, makePocketSocketPath(paneId,this.pocketHerdrSession,this.pocketOptions?.root));
     } catch (err) {
       // The terminal still works if a safe socket cannot be established.
       this.pocketError = String(err?.message ?? err);

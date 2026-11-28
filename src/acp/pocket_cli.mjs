@@ -47,10 +47,12 @@ export async function discoverPocket(root=pocketRegistryDir(), probe=describe) {
 }
 
 export async function listPocket(args,output=process.stdout) {
-  if (args.length!==1 || args[0]!=="list") {
+  if (args.length<1 || args[0]!=="list" ||
+      (args.length!==1 && (args.length!==3 || args[1]!=="--root" || !args[2]))) {
     throw new Error(`Unknown argument: ${["pocket",...args].join(" ")} (run "lucid --help" for usage)`);
   }
+  const root=args.length===3?args[2]:pocketRegistryDir();
   const herdrSession=normalizePocketHerdrSession(process.env.HERDR_SESSION);
-  const sessions=(await discoverPocket()).filter(entry=>entry.herdrSession===herdrSession);
+  const sessions=(await discoverPocket(root)).filter(entry=>entry.herdrSession===herdrSession);
   output.write(JSON.stringify({version:1,sessions:sessions.map(({paneId,label})=>({paneId,label}))})+"\n");
 }

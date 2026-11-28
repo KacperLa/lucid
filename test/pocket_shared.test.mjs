@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import readline from "node:readline";
 import { once, EventEmitter } from "node:events";
 import { mkdtempSync, mkdirSync, existsSync, lstatSync, chmodSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import path from "node:path";
 import net from "node:net";
 import { spawn } from "node:child_process";
-import { makePocketSocketPath, normalizePocketHerdrSession, pocketPaneIndex, privatePocketSocketPath, isPocketSocketName } from "../src/acp/pocket_socket.mjs";
+import { makePocketSocketPath, normalizePocketHerdrSession, pocketPaneIndex, pocketRegistryDir, privatePocketSocketPath, isPocketSocketName } from "../src/acp/pocket_socket.mjs";
 import { PocketBridge } from "../src/acp/pocket_bridge.mjs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -28,6 +28,18 @@ test("a plain launch in Herdr registers, without opt-in flags",()=>{
   }
 });
 
+test("the registry lives in the passwd home, not $HOME",()=>{
+  const oldHome=process.env.HOME;
+  const passwdHome=os.userInfo().homedir;
+  try {
+    process.env.HOME=path.join(tmpdir(),"lucid-fake-home");
+    assert.equal(pocketRegistryDir(),path.join(passwdHome,".lucid-pocket"));
+    assert.equal(pocketRegistryDir().startsWith(passwdHome),true);
+  } finally {
+    if (oldHome===undefined) delete process.env.HOME; else process.env.HOME=oldHome;
+  }
+});
+
 function pocketHost(dir,pocket) {
   const launchSpec={name:"Mock ACP",command:process.execPath,args:[fixture]};
   const host=new SessionHost({hostId:"pocket-spec",socketPath:path.join(dir,"h.sock"),bgDir:dir,cwd:dir,launchSpec,pocket});
@@ -35,44 +47,36 @@ function pocketHost(dir,pocket) {
   return host;
 }
 
-test("the host binds the spec's Herdr session, not the live environment",{skip:process.platform==="win32"},(t)=>{
+test("the host binds the spec's Herdr session and root, not the live environment",{skip:process.platform==="win32"},(t)=>{
   const dir=mkdtempSync(path.join(tmpdir(),"lucid-spec-"));
-  const oldHome=process.env.HOME, oldSession=process.env.HERDR_SESSION;
+  const registry=path.join(dir,".lucid-pocket");
+  const oldSession=process.env.HERDR_SESSION;
   t.after(()=>{
-    if (oldHome===undefined) delete process.env.HOME; else process.env.HOME=oldHome;
     if (oldSession===undefined) delete process.env.HERDR_SESSION; else process.env.HERDR_SESSION=oldSession;
     rmSync(dir,{recursive:true,force:true});
   });
-  process.env.HOME=dir;
-  const host=pocketHost(dir,{paneId:"w1:p2",herdrSession:"work"});
+  const host=pocketHost(dir,{paneId:"w1:p2",herdrSession:"work",root:registry});
   process.env.HERDR_SESSION="changed";
   host.preparePocket();
   assert.equal(host.pocketError,"");
   assert.equal(host.pocketHerdrSession,"work");
-  assert.equal(host.pocket.socketPath,makePocketSocketPath("w1:p2","work",path.join(dir,".lucid-pocket")));
+  assert.equal(host.pocket.socketPath,makePocketSocketPath("w1:p2","work",registry));
 });
 
 test("a failed Pocket setup records pocketError instead of throwing",{skip:process.platform==="win32"},(t)=>{
   const dir=mkdtempSync(path.join(tmpdir(),"lucid-fail-"));
-  const oldHome=process.env.HOME;
-  t.after(()=>{
-    if (oldHome===undefined) delete process.env.HOME; else process.env.HOME=oldHome;
-    rmSync(dir,{recursive:true,force:true});
-  });
-  process.env.HOME=dir;
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
 
-  const invalid=pocketHost(dir,{paneId:"w1:p2",herdrSession:"bad/name"});
+  const invalid=pocketHost(dir,{paneId:"w1:p2",herdrSession:"bad/name",root:path.join(dir,".lucid-pocket")});
   invalid.preparePocket();
   assert.equal(invalid.pocket,null);
   assert.match(invalid.pocketError,/Invalid Herdr session/);
 
   // A registry directory readable by others must fail rather than bind there.
-  const unsafeHome=path.join(dir,"unsafe-home");
-  mkdirSync(unsafeHome,{mode:0o700});
-  mkdirSync(path.join(unsafeHome,".lucid-pocket"),{mode:0o700});
-  chmodSync(path.join(unsafeHome,".lucid-pocket"),0o755);
-  process.env.HOME=unsafeHome;
-  const unsafe=pocketHost(dir,{paneId:"w1:p2",herdrSession:"default"});
+  const unsafeRoot=path.join(dir,"unsafe-home",".lucid-pocket");
+  mkdirSync(unsafeRoot,{recursive:true,mode:0o700});
+  chmodSync(unsafeRoot,0o755);
+  const unsafe=pocketHost(dir,{paneId:"w1:p2",herdrSession:"default",root:unsafeRoot});
   unsafe.preparePocket();
   assert.equal(unsafe.pocket,null);
   assert.match(unsafe.pocketError,/private, owned directory/);
@@ -84,16 +88,16 @@ test("Pocket discovers multiple sockets and shares prompts and permissions",{
   const dir=mkdtempSync(path.join(tmpdir(),"lucid-shared-"));
   const hostId="shared-smoke";
   const socketPath=path.join(dir,"h.sock");
-  const oldHome=process.env.HOME, oldPane=process.env.HERDR_PANE_ID, oldSession=process.env.HERDR_SESSION;
+  const oldPane=process.env.HERDR_PANE_ID, oldSession=process.env.HERDR_SESSION;
   delete process.env.HERDR_SESSION;
-  process.env.HOME=dir;
   process.env.HERDR_PANE_ID="w1:p2";
   const registry=path.join(dir,".lucid-pocket");
   const pocketSocket=makePocketSocketPath("w1:p2","default",registry);
   const launchSpec={name:"Mock ACP",command:process.execPath,args:[fixture]};
   // Exercise the real SessionHost dispatcher with an in-process imitation of
   // the TUI's Unix socket. The private bridge and ACP stdio are real.
-  const host=new SessionHost({hostId,socketPath,bgDir:dir,cwd:dir,launchSpec,pocket:parseCliArgs([]).pocket});
+  const host=new SessionHost({hostId,socketPath,bgDir:dir,cwd:dir,launchSpec,
+    pocket:{...parseCliArgs([]).pocket,root:registry}});
   const tui = new EventEmitter();
   let requestId=0;
   host.activeSocket={destroyed:false,write(line){
@@ -121,7 +125,6 @@ test("Pocket discovers multiple sockets and shares prompts and permissions",{
     host.cancelAllPendingPermissions();
     await host.closePocket();
     await host.acp.stop(host.sessionId);
-    if (oldHome===undefined) delete process.env.HOME; else process.env.HOME=oldHome;
     if (oldPane===undefined) delete process.env.HERDR_PANE_ID; else process.env.HERDR_PANE_ID=oldPane;
     if (oldSession===undefined) delete process.env.HERDR_SESSION; else process.env.HERDR_SESSION=oldSession;
     rmSync(dir,{recursive:true,force:true});
@@ -135,7 +138,7 @@ test("Pocket discovers multiple sockets and shares prompts and permissions",{
   assert.equal(existsSync(pocketSocket),true);
   assert.equal(lstatSync(pocketSocket).mode & 0o777,0o600);
   async function list() {
-    const child=spawn(process.execPath,[cli,"pocket","list"]);
+    const child=spawn(process.execPath,[cli,"pocket","list","--root",registry]);
     let stdout="";
     child.stdout.on("data",chunk=>{stdout+=chunk});
     assert.equal((await once(child,"close"))[0],0);
