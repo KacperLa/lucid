@@ -88,6 +88,8 @@ export class SessionHost {
 
     this.pocketOptions = spec.pocket || null;
     this.pocket = null;
+    this.pocketError = "";
+    this.pocketOpenPromise = null;
     this.openingSession=false;
     this.eventLog = [];
     this.pendingPermissions = new Map(); // permId -> { permId, params, selectOption, cancel }
@@ -230,22 +232,37 @@ export class SessionHost {
     this.idleTimer.unref();
   }
 
-  async startPocket() {
+  // Shared mode is decided here; the registry socket stays absent until a
+  // real session exists so discovery never advertises an unavailable session.
+  preparePocket() {
     const paneId = this.pocketOptions?.paneId;
     if (!validPocketPane(paneId) || paneId !== process.env.HERDR_PANE_ID ||
         this.initResult?.protocolVersion !== 1 || this.bypassPermissions || this.launchBypass) return;
     try {
       this.pocketHerdrSession=normalizePocketHerdrSession(process.env.HERDR_SESSION);
       this.pocket = new PocketBridge(this, makePocketSocketPath(paneId,this.pocketHerdrSession));
-      await this.pocket.listen();
     } catch {
       // The terminal still works if a safe socket cannot be established.
-      await this.closePocket();
       this.pocket = null;
     }
   }
 
+  openPocket() {
+    if (!this.pocket) return Promise.resolve(false);
+    if (!this.pocketOpenPromise) {
+      this.pocketOpenPromise = this.pocket.listen().then(
+        () => true,
+        (err) => {
+          this.pocketError = String(err?.message ?? err);
+          return false;
+        },
+      );
+    }
+    return this.pocketOpenPromise;
+  }
+
   async closePocket() {
+    await this.pocketOpenPromise;
     await this.pocket?.close();
   }
 
@@ -266,7 +283,7 @@ export class SessionHost {
 
     this.flushMetaNow();
     this.initResult = await this.acp.start();
-    await this.startPocket();
+    this.preparePocket();
 
     // Start Unix domain socket server before optional initialPrompt so callers
     // can connect immediately.
@@ -286,7 +303,7 @@ export class SessionHost {
     if (this.initialPrompt) {
       const created = await this.acp.createSession(this.cwd, this.addDirs);
       this.sessionId = created.sessionId;
-      this.publishPocketSession();
+      await this.publishPocketSession();
       this.captureSessionMeta(created);
       if (this.initialMode) {
         try {
@@ -714,7 +731,7 @@ export class SessionHost {
           try {created=await this.acp.createSession(msg.cwd || this.cwd, msg.additionalDirectories || []);}
           finally {this.openingSession=false;}
           this.sessionId = created.sessionId;
-          this.publishPocketSession();
+          await this.publishPocketSession();
           this.captureSessionMeta(created);
           this.flushMetaNow();
           this.reply(socket, id, created);
@@ -807,7 +824,7 @@ export class SessionHost {
     return true;
   }
 
-  publishPocketSession() {
+  async publishPocketSession() {
     if (!this.pocket || !this.sessionId) return;
     this.pocket.sessionMetadata = {
       paneId:this.pocketOptions.paneId,
@@ -815,6 +832,7 @@ export class SessionHost {
       label:String(this.launchSpec.name || "Lucid ACP").slice(0,100),
       version:1,
     };
+    await this.openPocket();
   }
 
   applyMetaAndReply(socket, id, res, modeOverride = "") {

@@ -76,8 +76,12 @@ test("the built-in connector discovers multiple sockets and shares prompts and p
   });
   process.env.HERDR_PANE_ID="w1:p2";
   host.initResult=await host.acp.start();
-  await host.startPocket();
+  host.preparePocket();
+  assert.equal(existsSync(pocketSocket),false);
+  assert.deepEqual(readdirSync(registry),[]);
   const session=(await tui.createSession(dir)).sessionId;
+  assert.equal(existsSync(pocketSocket),true);
+  assert.equal(lstatSync(pocketSocket).mode & 0o777,0o600);
   async function list() {
     const child=spawn(process.execPath,[cli,"pocket","list"]);
     let stdout="";
