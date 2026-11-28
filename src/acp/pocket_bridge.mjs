@@ -14,6 +14,16 @@ const MAX_REQUESTS = 4096;
 const clamp = (s, n) => typeof s === "string" ? s.slice(0, n) : "";
 const json = (value) => JSON.stringify(value) + "\n";
 
+function socketIsLive(socketPath) {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({path: socketPath});
+    const finish = (live) => { socket.destroy(); resolve(live); };
+    socket.setTimeout(500, () => finish(false));
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+  });
+}
+
 function publicUpdate(update) {
   const kind = update?.sessionUpdate;
   if (kind === "agent_message_chunk") {
@@ -53,18 +63,36 @@ export class PocketBridge {
   }
 
   async listen() {
+    try {
+      await this.bind();
+    } catch (error) {
+      if (error.code !== "EADDRINUSE") throw error;
+      await this.replaceStaleSocket();
+      await this.bind();
+    }
+    try { fs.chmodSync(this.socketPath, 0o600); }
+    catch (error) { await this.close(); throw error; }
+    return this.socketPath;
+  }
+
+  bind() {
     this.server = net.createServer((socket) => this.accept(socket));
-    await new Promise((resolve, reject) => {
+    return new Promise((resolve, reject) => {
       this.server.once("error", reject);
-      this.server.listen(this.socketPath, () => {
+      this.server.once("listening", () => {
         this.server.off("error", reject);
         this.server.on("error", () => this.close().catch(() => {}));
         resolve();
       });
+      this.server.listen(this.socketPath);
     });
-    try { fs.chmodSync(this.socketPath, 0o600); }
-    catch (error) { await this.close(); throw error; }
-    return this.socketPath;
+  }
+
+  // A crashed predecessor leaves its socket file behind; only remove a dead one.
+  async replaceStaleSocket() {
+    if (await socketIsLive(this.socketPath)) throw new Error("Pocket bridge is already running for this pane");
+    privatePocketSocketPath(this.socketPath, {existing: true});
+    fs.unlinkSync(this.socketPath);
   }
 
   get busy() { return this.host.busy; }

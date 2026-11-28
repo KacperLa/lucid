@@ -38,7 +38,7 @@ export const validPocketPane = (value) => typeof value === "string" && /^[A-Za-z
 
 
 export const pocketRegistryDir = () => path.join(os.homedir(), ".lucid-pocket");
-export const isPocketSocketName = (name) => /^p2-[0-9a-f]{32}\.sock$/.test(name);
+export const isPocketSocketName = (name) => /^p2-[0-9a-f]{20}\.sock$/.test(name);
 const hash = (value) => crypto.createHash("sha256").update(value,"utf8").digest("hex");
 
 export function normalizePocketHerdrSession(value) {
@@ -53,10 +53,9 @@ export function pocketPaneIndex(herdrSession,paneId) {
   return hash(`lucid-pocket-v2\0${normalizePocketHerdrSession(herdrSession)}\0${paneId}`).slice(0,20);
 }
 
-export function makePocketSocketPath(hostId, paneId, herdrSession, root = pocketRegistryDir()) {
+export function makePocketSocketPath(paneId, herdrSession, root = pocketRegistryDir()) {
   try { fs.mkdirSync(root,{mode:0o700}); }
   catch (error) { if (error.code !== "EEXIST") throw error; }
-  // The suffix allows independent sessions to bind without overwriting a live socket.
-  const name = pocketPaneIndex(herdrSession,paneId)+hash(hostId).slice(0,12);
-  return privatePocketSocketPath(path.join(root,`p2-${name}.sock`));
+  // One deterministic name per pane; a later launch takes over a stale socket.
+  return privatePocketSocketPath(path.join(root,`p2-${pocketPaneIndex(herdrSession,paneId)}.sock`));
 }
