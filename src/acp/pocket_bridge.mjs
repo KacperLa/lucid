@@ -72,14 +72,113 @@ function permissionUnavailable(toolTitle, reason) {
   };
 }
 
-function socketIsLive(socketPath) {
+const PROBE_TIMEOUT_MS = 500;
+const LOCK_POLL_MS = 50;
+const LOCK_WAIT_MS = 3000;
+const LOCK_STALE_MS = 10_000;
+const SOCKET_PROBE = Object.freeze({live:"live", dead:"dead", uncertain:"uncertain"});
+
+// Only a refused or missing socket proves that no listener holds it. A timeout,
+// EACCES, or any unexpected error leaves liveness unknown and must be preserved.
+export function classifySocketProbe({ connected=false, code=null, isSocket=true }={}) {
+  if (connected) return SOCKET_PROBE.live;
+  if (!isSocket) return SOCKET_PROBE.uncertain;
+  return code === "ECONNREFUSED" || code === "ENOENT" ? SOCKET_PROBE.dead : SOCKET_PROBE.uncertain;
+}
+
+function probeSocket(socketPath) {
   return new Promise((resolve) => {
     const socket = net.createConnection({path: socketPath});
-    const finish = (live) => { socket.destroy(); resolve(live); };
-    socket.setTimeout(500, () => finish(false));
-    socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
+    let settled = false;
+    const finish = (state) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(state);
+    };
+    socket.setTimeout(PROBE_TIMEOUT_MS, () => finish(classifySocketProbe({code:"ETIMEDOUT"})));
+    socket.once("connect", () => finish(classifySocketProbe({connected:true})));
+    socket.once("error", (error) => finish(classifySocketProbe({code:error?.code})));
   });
+}
+
+function closeServer(server) {
+  if (!server) return Promise.resolve();
+  return new Promise((resolve) => server.close(() => resolve()));
+}
+
+function processIsAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return error.code === "EPERM"; }
+}
+
+function readLock(lockPath) {
+  const stat = fs.lstatSync(lockPath);
+  let text = "";
+  try { text = fs.readFileSync(lockPath, "utf8").trim(); }
+  catch (error) { if (error.code !== "EACCES" && error.code !== "EISDIR") throw error; }
+  const pid = /^\d+$/.test(text) ? Number(text) : null;
+  return { stat, pid, ageMs: Date.now() - stat.mtimeMs };
+}
+
+function sameEntry(a, stat) {
+  return stat && stat.dev === a.dev && stat.ino === a.ino;
+}
+
+// Serializes takeover and rebinding per pane across Lucid processes.
+async function acquireLock(lockPath) {
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    let fd;
+    try {
+      fd = fs.openSync(lockPath, "wx", 0o600);
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      fd = null;
+    }
+    if (fd !== null) {
+      try {
+        fs.fchmodSync(fd, 0o600);
+        fs.writeSync(fd, String(process.pid));
+        const stat = fs.fstatSync(fd);
+        return { path: lockPath, dev: stat.dev, ino: stat.ino };
+      } catch (error) {
+        try { fs.unlinkSync(lockPath); } catch {}
+        throw error;
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+    let held;
+    try { held = readLock(lockPath); }
+    catch (error) {
+      if (error.code === "ENOENT") continue;
+      throw error;
+    }
+    if (held.stat.isFile() &&
+        (held.pid === null ? held.ageMs >= LOCK_STALE_MS : !processIsAlive(held.pid))) {
+      try {
+        const stat = fs.lstatSync(lockPath);
+        if (sameEntry(held.stat, stat)) fs.unlinkSync(lockPath);
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+      continue;
+    }
+    if (Date.now() >= deadline) throw new Error("Pocket bridge registration is busy for this pane");
+    await new Promise((resolve) => setTimeout(resolve, LOCK_POLL_MS));
+  }
+}
+
+function releaseLock(lock) {
+  if (!lock) return;
+  try {
+    const stat = fs.lstatSync(lock.path);
+    if (sameEntry(lock, stat)) fs.unlinkSync(lock.path);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
 }
 
 function publicUpdate(update) {
@@ -123,35 +222,61 @@ export class PocketBridge {
   }
 
   async listen() {
+    const lock = await acquireLock(`${this.socketPath}.lock`);
     try {
-      await this.bind();
-    } catch (error) {
-      if (error.code !== "EADDRINUSE") throw error;
-      await this.replaceStaleSocket();
-      await this.bind();
+      try {
+        await this.bind();
+      } catch (error) {
+        if (error.code !== "EADDRINUSE") throw error;
+        await this.reclaimStaleSocket();
+        await this.bind();
+      }
+      try { fs.chmodSync(this.socketPath, 0o600); }
+      catch (error) { await this.close(); throw error; }
+    } finally {
+      releaseLock(lock);
     }
-    try { fs.chmodSync(this.socketPath, 0o600); }
-    catch (error) { await this.close(); throw error; }
     return this.socketPath;
   }
 
-  bind() {
-    this.server = net.createServer((socket) => this.accept(socket));
-    return new Promise((resolve, reject) => {
-      this.server.once("error", reject);
-      this.server.once("listening", () => {
-        this.server.off("error", reject);
-        this.server.on("error", () => this.close().catch(() => {}));
-        resolve();
+  async bind() {
+    const server = net.createServer((socket) => this.accept(socket));
+    this.server = server;
+    try {
+      await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.once("listening", () => {
+          server.off("error", reject);
+          resolve();
+        });
+        server.listen(this.socketPath);
       });
-      this.server.listen(this.socketPath);
-    });
+    } catch (error) {
+      // The failed attempt never listens; free it before another try.
+      await closeServer(server);
+      if (this.server === server) this.server = null;
+      throw error;
+    }
+    server.on("error", () => this.close().catch(() => {}));
   }
 
-  // A crashed predecessor leaves its socket file behind; only remove a dead one.
-  async replaceStaleSocket() {
-    if (await socketIsLive(this.socketPath)) throw new Error("Pocket bridge is already running for this pane");
+  // A crashed predecessor leaves its socket file behind, but only proof that no
+  // listener holds the same inode justifies removing it.
+  async reclaimStaleSocket() {
+    let before;
+    try { before = fs.lstatSync(this.socketPath); }
+    catch (error) {
+      if (error.code === "ENOENT") return;
+      throw error;
+    }
     privatePocketSocketPath(this.socketPath, {existing: true});
+    const state = await probeSocket(this.socketPath);
+    if (state === SOCKET_PROBE.live) throw new Error("Pocket bridge is already running for this pane");
+    if (state !== SOCKET_PROBE.dead) throw new Error("Could not verify the Pocket socket is stale for this pane");
+    let after;
+    try { after = fs.lstatSync(this.socketPath); }
+    catch { throw new Error("Pocket socket changed during reclamation"); }
+    if (!after.isSocket() || !sameEntry(before, after)) throw new Error("Pocket socket changed during reclamation");
     fs.unlinkSync(this.socketPath);
   }
 
