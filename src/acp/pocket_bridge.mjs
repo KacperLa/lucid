@@ -222,6 +222,8 @@ export class PocketBridge {
             socket.end(json(this.sessionMetadata ?? {type:"error",error:"session_unavailable"}));
             return;
           }
+          // Identity check only: paneId/herdrSession are advertised in the
+          // filename and describe, and any same-account peer can read them.
           if (msg.op !== "hello" || msg.version !== 1 || !this.sessionMetadata ||
               msg.paneId !== this.sessionMetadata.paneId ||
               (this.sessionMetadata.herdrSession ?? "default") !== (msg.herdrSession ?? "default")) {

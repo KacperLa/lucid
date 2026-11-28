@@ -3,6 +3,10 @@ import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
 
+// Trust boundary: the 0700 registry directory and 0600 socket admit any process
+// running as this Unix account. The hello paneId/herdrSession are session
+// identifiers (also visible via the filename and describe), not credentials;
+// same-UID callers cannot be separated, so there is deliberately no token.
 // The directory is the access boundary even during bind, before chmod on the socket.
 export function privatePocketSocketPath(value, { existing = false } = {}) {
   if (!value || typeof process.getuid !== "function") throw new Error("Pocket sockets require a Unix account");
