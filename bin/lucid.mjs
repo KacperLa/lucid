@@ -156,8 +156,8 @@ let activeApp = null;
 
 async function main() {
   if (process.argv[2] === "pocket") {
-    const { pocketConnect } = await import("../src/acp/pocket_connect.mjs");
-    await pocketConnect(process.argv.slice(3));
+    const { listPocket } = await import("../src/acp/pocket_cli.mjs");
+    await listPocket(process.argv.slice(3));
     return;
   }
   const opts = parseCliArgs(process.argv.slice(2));

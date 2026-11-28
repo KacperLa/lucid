@@ -4,6 +4,7 @@ import { once, EventEmitter } from "node:events";
 import { mkdtempSync, mkdirSync, existsSync, lstatSync, chmodSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import net from "node:net";
 import { spawn } from "node:child_process";
 import { makePocketSocketPath, normalizePocketHerdrSession, pocketPaneIndex, privatePocketSocketPath, isPocketSocketName } from "../src/acp/pocket_socket.mjs";
 import { PocketBridge } from "../src/acp/pocket_bridge.mjs";
@@ -77,7 +78,7 @@ test("a failed Pocket setup records pocketError instead of throwing",{skip:proce
   assert.match(unsafe.pocketError,/private, owned directory/);
 });
 
-test("the built-in connector discovers multiple sockets and shares prompts and permissions",{
+test("Pocket discovers multiple sockets and shares prompts and permissions",{
   timeout:20000, skip:process.platform==="win32"
 },async (t)=>{
   const dir=mkdtempSync(path.join(tmpdir(),"lucid-shared-"));
@@ -153,22 +154,26 @@ test("the built-in connector discovers multiple sockets and shares prompts and p
   assert.deepEqual((await list()).sessions,[]);
   await secondBridge.close();
   async function phone(after,instance) {
-    const socket=spawn(process.execPath,[cli,"pocket","connect","w1:p2"]);
-    const lines=readline.createInterface({input:socket.stdout})[Symbol.asyncIterator]();
-    const send=msg=>socket.stdin.write(JSON.stringify(msg)+"\n");
-    send({op:"hello",version:1,instance,after});
+    const socket=net.createConnection({path:pocketSocket});
+    await once(socket,"connect");
+    const lines=readline.createInterface({input:socket})[Symbol.asyncIterator]();
+    const send=msg=>socket.write(JSON.stringify(msg)+"\n");
+    send({op:"hello",version:1,paneId:"w1:p2",herdrSession:"default",instance,after});
     const take=async pred=>{
       for(;;){const line=await lines.next();assert.equal(line.done,false);const v=JSON.parse(line.value);if(pred(v))return v;}
     };
     const hello=await take(x=>x.type==="hello");
     await take(x=>x.type==="synced");
-    return {close:()=>socket.stdin.end(),send,take,hello};
+    return {close:()=>socket.end(),send,take,hello};
   }
   const first=await phone();
   t.after(()=>first.close());
   assert.deepEqual((await list()).sessions,[{paneId:"w1:p2",label:"Mock ACP"}]);
-  const wrong=spawn(process.execPath,[cli,"pocket","connect","w1:p3"]);
-  assert.notEqual((await once(wrong,"close"))[0],0);
+  const removed=spawn(process.execPath,[cli,"pocket","connect","w1:p3"]);
+  let removedError="";
+  removed.stderr.on("data",chunk=>{removedError+=chunk});
+  assert.notEqual((await once(removed,"close"))[0],0);
+  assert.match(removedError,/Unknown argument: pocket connect w1:p3/);
   const p1=once(tui,"permissionRequest");
   await tui.sendPrompt(session,[{type:"text",text:"TUI prompt"}],{text:"TUI prompt"});
   assert.equal((await first.take(x=>x.type==="user")).text,"TUI prompt");
