@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import readline from "node:readline";
 import { once, EventEmitter } from "node:events";
-import { mkdtempSync, existsSync, lstatSync, chmodSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, mkdirSync, existsSync, lstatSync, chmodSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import os, { tmpdir } from "node:os";
 import path from "node:path";
+import net from "node:net";
 import { spawn } from "node:child_process";
-import { makePocketSocketPath, pocketPaneIndex, privatePocketSocketPath } from "../src/acp/pocket_socket.mjs";
+import { makePocketSocketPath, normalizePocketHerdrSession, pocketPaneIndex, pocketRegistryDir, privatePocketSocketPath, isPocketSocketName } from "../src/acp/pocket_socket.mjs";
 import { PocketBridge } from "../src/acp/pocket_bridge.mjs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -15,8 +16,9 @@ const cli=fileURLToPath(new URL("../bin/lucid.mjs",import.meta.url));
 const fixture=fileURLToPath(new URL("./fixtures/pocket_agent.mjs",import.meta.url));
 
 test("a plain launch in Herdr registers, without opt-in flags",()=>{
-  const env={HERDR_PANE_ID:"w1:p2"};
-  assert.deepEqual(parseCliArgs([],env).pocket,{paneId:"w1:p2"});
+  const env={HERDR_PANE_ID:"w1:p2",HERDR_SESSION:"work"};
+  assert.deepEqual(parseCliArgs([],env).pocket,{paneId:"w1:p2",herdrSession:"work"});
+  assert.deepEqual(parseCliArgs([],{HERDR_PANE_ID:"w1:p2"}).pocket,{paneId:"w1:p2",herdrSession:undefined});
   assert.equal(parseCliArgs([],{}).pocket,undefined);
   for (const args of [["--direct"],["--bypass"],["--resume"],["bg"]]) {
     assert.equal(parseCliArgs(args,env).pocket,undefined);
@@ -26,22 +28,76 @@ test("a plain launch in Herdr registers, without opt-in flags",()=>{
   }
 });
 
-test("the built-in connector discovers multiple sockets and shares prompts and permissions",{
+test("the registry lives in the passwd home, not $HOME",()=>{
+  const oldHome=process.env.HOME;
+  const passwdHome=os.userInfo().homedir;
+  try {
+    process.env.HOME=path.join(tmpdir(),"lucid-fake-home");
+    assert.equal(pocketRegistryDir(),path.join(passwdHome,".lucid-pocket"));
+    assert.equal(pocketRegistryDir().startsWith(passwdHome),true);
+  } finally {
+    if (oldHome===undefined) delete process.env.HOME; else process.env.HOME=oldHome;
+  }
+});
+
+function pocketHost(dir,pocket) {
+  const launchSpec={name:"Mock ACP",command:process.execPath,args:[fixture]};
+  const host=new SessionHost({hostId:"pocket-spec",socketPath:path.join(dir,"h.sock"),bgDir:dir,cwd:dir,launchSpec,pocket});
+  host.initResult={protocolVersion:1};
+  return host;
+}
+
+test("the host binds the spec's Herdr session and root, not the live environment",{skip:process.platform==="win32"},(t)=>{
+  const dir=mkdtempSync(path.join(tmpdir(),"lucid-spec-"));
+  const registry=path.join(dir,".lucid-pocket");
+  const oldSession=process.env.HERDR_SESSION;
+  t.after(()=>{
+    if (oldSession===undefined) delete process.env.HERDR_SESSION; else process.env.HERDR_SESSION=oldSession;
+    rmSync(dir,{recursive:true,force:true});
+  });
+  const host=pocketHost(dir,{paneId:"w1:p2",herdrSession:"work",root:registry});
+  process.env.HERDR_SESSION="changed";
+  host.preparePocket();
+  assert.equal(host.pocketError,"");
+  assert.equal(host.pocketHerdrSession,"work");
+  assert.equal(host.pocket.socketPath,makePocketSocketPath("w1:p2","work",registry));
+});
+
+test("a failed Pocket setup records pocketError instead of throwing",{skip:process.platform==="win32"},(t)=>{
+  const dir=mkdtempSync(path.join(tmpdir(),"lucid-fail-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+
+  const invalid=pocketHost(dir,{paneId:"w1:p2",herdrSession:"bad/name",root:path.join(dir,".lucid-pocket")});
+  invalid.preparePocket();
+  assert.equal(invalid.pocket,null);
+  assert.match(invalid.pocketError,/Invalid Herdr session/);
+
+  // A registry directory readable by others must fail rather than bind there.
+  const unsafeRoot=path.join(dir,"unsafe-home",".lucid-pocket");
+  mkdirSync(unsafeRoot,{recursive:true,mode:0o700});
+  chmodSync(unsafeRoot,0o755);
+  const unsafe=pocketHost(dir,{paneId:"w1:p2",herdrSession:"default",root:unsafeRoot});
+  unsafe.preparePocket();
+  assert.equal(unsafe.pocket,null);
+  assert.match(unsafe.pocketError,/private, owned directory/);
+});
+
+test("Pocket discovers multiple sockets and shares prompts and permissions",{
   timeout:20000, skip:process.platform==="win32"
 },async (t)=>{
   const dir=mkdtempSync(path.join(tmpdir(),"lucid-shared-"));
   const hostId="shared-smoke";
   const socketPath=path.join(dir,"h.sock");
-  const oldHome=process.env.HOME, oldPane=process.env.HERDR_PANE_ID, oldSession=process.env.HERDR_SESSION;
+  const oldPane=process.env.HERDR_PANE_ID, oldSession=process.env.HERDR_SESSION;
   delete process.env.HERDR_SESSION;
-  process.env.HOME=dir;
   process.env.HERDR_PANE_ID="w1:p2";
   const registry=path.join(dir,".lucid-pocket");
-  const pocketSocket=makePocketSocketPath(hostId,"w1:p2","default",registry);
+  const pocketSocket=makePocketSocketPath("w1:p2","default",registry);
   const launchSpec={name:"Mock ACP",command:process.execPath,args:[fixture]};
   // Exercise the real SessionHost dispatcher with an in-process imitation of
   // the TUI's Unix socket. The private bridge and ACP stdio are real.
-  const host=new SessionHost({hostId,socketPath,bgDir:dir,cwd:dir,launchSpec,pocket:parseCliArgs([]).pocket});
+  const host=new SessionHost({hostId,socketPath,bgDir:dir,cwd:dir,launchSpec,
+    pocket:{...parseCliArgs([]).pocket,root:registry}});
   const tui = new EventEmitter();
   let requestId=0;
   host.activeSocket={destroyed:false,write(line){
@@ -69,17 +125,20 @@ test("the built-in connector discovers multiple sockets and shares prompts and p
     host.cancelAllPendingPermissions();
     await host.closePocket();
     await host.acp.stop(host.sessionId);
-    if (oldHome===undefined) delete process.env.HOME; else process.env.HOME=oldHome;
     if (oldPane===undefined) delete process.env.HERDR_PANE_ID; else process.env.HERDR_PANE_ID=oldPane;
     if (oldSession===undefined) delete process.env.HERDR_SESSION; else process.env.HERDR_SESSION=oldSession;
     rmSync(dir,{recursive:true,force:true});
   });
   process.env.HERDR_PANE_ID="w1:p2";
   host.initResult=await host.acp.start();
-  await host.startPocket();
+  host.preparePocket();
+  assert.equal(existsSync(pocketSocket),false);
+  assert.deepEqual(readdirSync(registry),[]);
   const session=(await tui.createSession(dir)).sessionId;
+  assert.equal(existsSync(pocketSocket),true);
+  assert.equal(lstatSync(pocketSocket).mode & 0o777,0o600);
   async function list() {
-    const child=spawn(process.execPath,[cli,"pocket","list"]);
+    const child=spawn(process.execPath,[cli,"pocket","list","--root",registry]);
     let stdout="";
     child.stdout.on("data",chunk=>{stdout+=chunk});
     assert.equal((await once(child,"close"))[0],0);
@@ -89,7 +148,7 @@ test("the built-in connector discovers multiple sockets and shares prompts and p
   assert.equal(lstatSync(registry).mode & 0o777,0o700);
   assert.deepEqual(readdirSync(registry),[path.basename(pocketSocket)]);
   assert.deepEqual((await list()).sessions,[{paneId:"w1:p2",label:"Mock ACP"}]);
-  const secondBridge=new PocketBridge(host,makePocketSocketPath("another-host","w1:p3","default",registry));
+  const secondBridge=new PocketBridge(host,makePocketSocketPath("w1:p3","default",registry));
   t.after(()=>secondBridge.close());
   await secondBridge.listen();
   secondBridge.sessionMetadata={version:1,paneId:"w1:p3",label:"Other ACP"};
@@ -98,22 +157,32 @@ test("the built-in connector discovers multiple sockets and shares prompts and p
   assert.deepEqual((await list()).sessions,[]);
   await secondBridge.close();
   async function phone(after,instance) {
-    const socket=spawn(process.execPath,[cli,"pocket","connect","w1:p2"]);
-    const lines=readline.createInterface({input:socket.stdout})[Symbol.asyncIterator]();
-    const send=msg=>socket.stdin.write(JSON.stringify(msg)+"\n");
-    send({op:"hello",version:1,instance,after});
+    const socket=net.createConnection({path:pocketSocket});
+    await once(socket,"connect");
+    const lines=readline.createInterface({input:socket})[Symbol.asyncIterator]();
+    const send=msg=>socket.write(JSON.stringify(msg)+"\n");
+    send({op:"hello",version:1,paneId:"w1:p2",herdrSession:"default",instance,after});
     const take=async pred=>{
-      for(;;){const line=await lines.next();assert.equal(line.done,false);const v=JSON.parse(line.value);if(pred(v))return v;}
+      for(let i=0;i<1000;i++){
+        const line=await lines.next();
+        assert.equal(line.done,false,"Pocket socket closed before the expected event arrived");
+        const v=JSON.parse(line.value);
+        if(pred(v))return v;
+      }
+      assert.fail("Pocket event was not observed within 1000 lines");
     };
     const hello=await take(x=>x.type==="hello");
     await take(x=>x.type==="synced");
-    return {close:()=>socket.stdin.end(),send,take,hello};
+    return {close:()=>socket.end(),send,take,hello};
   }
   const first=await phone();
   t.after(()=>first.close());
   assert.deepEqual((await list()).sessions,[{paneId:"w1:p2",label:"Mock ACP"}]);
-  const wrong=spawn(process.execPath,[cli,"pocket","connect","w1:p3"]);
-  assert.notEqual((await once(wrong,"close"))[0],0);
+  const removed=spawn(process.execPath,[cli,"pocket","connect","w1:p3"]);
+  let removedError="";
+  removed.stderr.on("data",chunk=>{removedError+=chunk});
+  assert.notEqual((await once(removed,"close"))[0],0);
+  assert.match(removedError,/Unknown argument: pocket connect w1:p3/);
   const p1=once(tui,"permissionRequest");
   await tui.sendPrompt(session,[{type:"text",text:"TUI prompt"}],{text:"TUI prompt"});
   assert.equal((await first.take(x=>x.type==="user")).text,"TUI prompt");
@@ -168,6 +237,8 @@ test("Unix Pocket rejects permissive directories, symlinks and non-sockets",{ski
 test("pane index is stable across launches and separated by pane and Herdr session",()=>{
   const a=pocketPaneIndex("default","w1:p2");
   assert.equal(a,pocketPaneIndex(undefined,"w1:p2"));
+  assert.equal(a,pocketPaneIndex(null,"w1:p2"));
+  assert.equal(normalizePocketHerdrSession(null),"default");
   assert.notEqual(a,pocketPaneIndex("work","w1:p2"));
   assert.notEqual(a,pocketPaneIndex("default","w1:p3"));
   assert.throws(()=>pocketPaneIndex("bad/name","w1:p2"));
@@ -176,7 +247,10 @@ test("pane index is stable across launches and separated by pane and Herdr sessi
 
 test("an indexed bridge refuses the same pane ID under a different Herdr session",t=>{
   const dir=mkdtempSync(path.join(tmpdir(),"lucid-scope-"));
-  const filename=makePocketSocketPath("scope-test","w1:p2","work",path.join(dir,".lucid-pocket"));
+  const filename=makePocketSocketPath("w1:p2","work",path.join(dir,".lucid-pocket"));
+  assert.equal(path.basename(filename),`p2-${pocketPaneIndex("work","w1:p2")}.sock`);
+  assert.equal(isPocketSocketName(path.basename(filename)),true);
+  assert.equal(isPocketSocketName("pocket-0314dd5f3ea6f171e257.sock"),false);
   const host={busy:false,scheduleIdleCheck(){}};
   const bridge=new PocketBridge(host,filename);
   t.after(async()=>{await bridge.close();rmSync(dir,{recursive:true,force:true});});
@@ -199,4 +273,49 @@ test("an indexed bridge refuses the same pane ID under a different Herdr session
   assert.equal(hello.type,"hello");
   assert.equal(hello.paneId,"w1:p2");
   assert.equal(hello.herdrSession,"work");
+});
+
+const bindHelper=`
+const net=require("node:net");
+const server=net.createServer();
+server.listen(process.argv[1],()=>{
+  require("node:fs").chmodSync(process.argv[1],0o600);
+  process.stdout.write("listening\\n");
+});
+setInterval(()=>{},1000);
+`;
+
+async function waitForOutput(child,needle) {
+  child.stdout.setEncoding("utf8");
+  let out="";
+  for await (const chunk of child.stdout) {
+    out+=chunk;
+    if (out.includes(needle)) return;
+  }
+  throw new Error("helper exited before it was listening");
+}
+
+test("a stale Pocket socket is taken over, a live one is never unlinked",{skip:process.platform==="win32"},async(t)=>{
+  const dir=mkdtempSync(path.join(tmpdir(),"lucid-stale-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const socketPath=makePocketSocketPath("w1:p2","default",path.join(dir,".lucid-pocket"));
+  const child=spawn(process.execPath,["-e",bindHelper,socketPath]);
+  t.after(()=>child.kill("SIGKILL"));
+  await waitForOutput(child,"listening");
+  child.kill("SIGKILL");
+  await once(child,"exit");
+  assert.equal(lstatSync(socketPath).isSocket(),true);
+
+  const host={busy:false,scheduleIdleCheck(){}};
+  const bridge=new PocketBridge(host,socketPath);
+  t.after(()=>bridge.close());
+  assert.equal(await bridge.listen(),socketPath);
+  assert.equal(lstatSync(socketPath).mode & 0o777,0o600);
+
+  const rival=new PocketBridge(host,socketPath);
+  await assert.rejects(()=>rival.listen(),/already running for this pane/);
+  assert.equal(lstatSync(socketPath).isSocket(),true);
+
+  await bridge.close();
+  assert.equal(existsSync(socketPath),false);
 });

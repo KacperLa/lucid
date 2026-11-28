@@ -663,6 +663,10 @@ export async function connectAndStartSession(app) {
       await applyStartupOverrides(app);
     }
 
+    if (app.acp?.pocketError) {
+      app.pushNotice("warn", `Pocket chat unavailable: ${app.acp.pocketError}`);
+    }
+
     app.state.connecting = false;
     app.scheduleRender();
 

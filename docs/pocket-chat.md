@@ -8,8 +8,24 @@ lucid
 
 The interactive TUI starts normally. A fresh hosted ACP v1 session also registers a private Unix socket automatically. Run Lucid as the same account Pocket connects to. There are no launch flags, wrapper scripts, tokens, or TCP listeners. No Herdr fork is required.
 
-Pocket reads the registry using SFTP over its already authenticated SSH connection. The filename carries a short hash of the Herdr session name and full pane ID, plus a per-launch suffix. That lets Pocket identify a candidate without opening every socket. When an agent is tapped, Pocket verifies the selected socket’s session and pane and checks both again when opening chat. A missing match opens the terminal; failed or ambiguous verification asks you to retry. **Spaces** always opens the TUI.
+Registration needs Herdr to export `HERDR_PANE_ID` (the full pane ID) and `HERDR_SESSION` (the session name; unset means `default`). Without a valid `HERDR_PANE_ID` no socket is registered and there is no fallback. `--direct`, `--bypass`, resumed sessions, and background commands never register.
 
-The SSH server must allow SFTP and local Unix-socket forwarding (`AllowStreamLocalForwarding local` or `yes`). The registry is `~/.lucid-pocket` (mode 0700); sockets are mode 0600. Use Pocket Beta 27 or later with pane-indexed sockets. Restart Lucid sessions launched with the older fork to get indexed discovery. If multiple live Lucid instances claim the same Herdr pane, close the duplicate before retrying.
+Pocket reads the registry using SFTP over its already authenticated SSH connection. The filename is `p2-<hash>.sock`, a short hash of the Herdr session name and full pane ID. That lets Pocket identify a candidate without opening every socket. When an agent is tapped, Pocket matches the socket's `describe` reply against the chosen session and pane, and checks both again when opening chat. A missing match opens the terminal; if the socket cannot be probed or its `describe` reply does not match, Pocket reports that Lucid chat could not be verified and offers a retry. Tapping a Lucid card in either **Agents** or **Spaces** opens verified native chat when available; the separate terminal icon opens the same pane's TUI.
 
-Both views share prompts, replies, progress, and one-time permissions. An approval decided in one view is closed in both. Direct, resumed, and permission-bypass sessions do not register.
+The SSH server must allow SFTP and local Unix-socket forwarding (`AllowStreamLocalForwarding local` or `yes`). The registry is `.lucid-pocket` (mode 0700) in the account's home directory — the passwd home that SFTP reports, not `$HOME` — and sockets are mode 0600. Lucid and Pocket must both come from the current KacperLa forks: socket names and the chat protocol are not backward compatible with older builds. Because the name is deterministic, a second live Lucid in the same Herdr pane cannot register a duplicate socket; it keeps running in the terminal with a `Pocket chat unavailable: …` warning.
+
+## Host requirements and recovery
+
+Use Node.js 20.8.0 or newer. On Linux, the OS releases the registration lock when the Lucid host exits, including after a crash. Connecting from a Mac to a Linux host uses the Linux behavior.
+
+Running Lucid on macOS uses a file lock. If the host exits abruptly, the lock can remain and block Pocket chat registration for that pane. The TUI warning shows the lock file path. Verify that no Lucid process is using that pane, remove only the indicated `.lock` file, and restart Lucid in the pane. If a process still owns the pane, leave its lock in place.
+
+## Trust model
+
+- The only access control is the filesystem: the 0700 registry and 0600 sockets restrict access to the Lucid/Pocket Unix account. Lucid refuses to register if that directory is not private and owned by the account.
+- Any process running as that account can discover the sockets, read `describe` metadata (`label`, `paneId`, `herdrSession`), prompt the agent, and approve permissions. `paneId` and `herdrSession` identify a session; they are hashed into the advertised filename and also returned by `describe`; they are not credentials.
+- There is no token or cryptographic authentication. A secret stored in the same 0700 directory would be readable by the same account, so it would not add a boundary. Treat the account as the security boundary: anything that can run as it can drive the chat and click approvals.
+
+For diagnostics, `lucid pocket list --root <dir>` inspects a registry other than the account's default.
+
+Both views share prompts, replies, progress, and one-time permissions. An approval decided in one view is closed in both. Approvals whose details cannot be summarized safely (edits, commands, fetches, and similar actions) are shown only in the Lucid terminal, with a notice in Pocket pointing there. Direct, resumed, and permission-bypass sessions do not register.

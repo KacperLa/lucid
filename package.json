@@ -14,7 +14,7 @@
     "url": "https://github.com/Kagura-0001/lucid/issues"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=20.8.0"
   },
   "bin": {
     "lucid": "bin/lucid.mjs"

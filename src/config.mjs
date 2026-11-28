@@ -361,7 +361,7 @@ export function parseCliArgs(argv, env = process.env) {
 
   if (validPocketPane(env.HERDR_PANE_ID) && !opts.direct && !opts.dangerouslySkipPermissions &&
       !inBgSubcommand && !opts.session && !opts.resumePicker && !opts.continueLatest && !opts.internalHost) {
-    opts.pocket = { paneId:env.HERDR_PANE_ID };
+    opts.pocket = { paneId:env.HERDR_PANE_ID, herdrSession:env.HERDR_SESSION };
   }
   return opts;
 }

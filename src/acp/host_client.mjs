@@ -151,6 +151,7 @@ export class HostAcpClient extends EventEmitter {
 
     const snapshot = await this.request("attach", {}, timeoutMs);
     this.pocketShared=Boolean(snapshot.pocketShared);
+    this.pocketError=snapshot.pocketError || "";
     this.hostId = snapshot.hostId || this.hostId;
     this.agentInfo = snapshot.agentInfo || snapshot.initResult?.agentInfo || null;
     this.agentCapabilities = snapshot.agentCapabilities || snapshot.initResult?.agentCapabilities || {};
@@ -171,6 +172,9 @@ export class HostAcpClient extends EventEmitter {
           const err = new Error(msg.error);
           if (typeof msg.errorCode === "number") {
             err.code = msg.errorCode;
+          }
+          if (msg.errorData && typeof msg.errorData === "object" && !Array.isArray(msg.errorData)) {
+            err.data = msg.errorData;
           }
           waiter.reject(err);
         } else {
@@ -265,8 +269,10 @@ export class HostAcpClient extends EventEmitter {
     return this.request("listSessions", { cwd }, 15000);
   }
 
-  createSession(cwd, additionalDirectories = []) {
-    return this.request("createSession", { cwd, additionalDirectories }, 30000);
+  async createSession(cwd, additionalDirectories = []) {
+    const result = await this.request("createSession", { cwd, additionalDirectories }, 30000);
+    if (typeof result?.pocketError === "string") this.pocketError = result.pocketError;
+    return result;
   }
 
   loadSession(sessionId, cwd) {

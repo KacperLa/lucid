@@ -1,6 +1,6 @@
 import { AgyStateWatcher, resolveAgyDataDir, saveAgyOrchestratorSettings } from "./acp/agy_state.mjs";
 import { autoApprovePermission } from "./acp/permissions.mjs";
-import { findConfigOption, mergeSessionMetadata } from "./acp/protocol.mjs";
+import { HOST_POCKET_BUSY, HOST_SESSION_UNAVAILABLE, findConfigOption, mergeSessionMetadata } from "./acp/protocol.mjs";
 import { OrchestratorStreamClient } from "./acp/stream_client.mjs";
 import { buildSlashAutocompleteItems, executeLocalCommand, findLocalCommand } from "./app/commands.mjs";
 import {
@@ -937,13 +937,24 @@ export class LucidApp {
           attachedImages,
         });
       } catch (err) {
-        if(err.code===-32042) {
-          const i=this.state.items.indexOf(userItem);
-          if(i>=0) this.state.items.splice(i,1);
-          this.state.activePromptCount=1;
-          this.state.busy=true;
-          this.pushNotice("warn","Lucid is already working. Your message was not sent.");
+        if (err.code === HOST_POCKET_BUSY) {
+          const i = this.state.items.indexOf(userItem);
+          if (i >= 0) this.state.items.splice(i, 1);
+          const reported = err.data?.activePromptCount;
+          this.state.activePromptCount = Number.isInteger(reported) && reported > 0
+            ? reported
+            : Math.max(1, this.state.activePromptCount - 1);
+          this.state.busy = true;
+          if (!this.state.turnStartedAt) this.state.turnStartedAt = Date.now();
+          this.pushNotice("warn", "Lucid is already working. Your message was not sent.");
           this.scheduleRender();
+          return;
+        }
+        if (err.code === HOST_SESSION_UNAVAILABLE) {
+          const i = this.state.items.indexOf(userItem);
+          if (i >= 0) this.state.items.splice(i, 1);
+          this.finishPromptTurn();
+          this.pushNotice("error", "The shared Lucid session is unavailable. Your message was not sent.");
           return;
         }
         this.pushNotice("error", err.message || String(err));

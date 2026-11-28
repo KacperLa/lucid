@@ -8,6 +8,8 @@ import { PocketBridge } from "./pocket_bridge.mjs";
 import { makePocketSocketPath, normalizePocketHerdrSession, validPocketPane } from "./pocket_socket.mjs";
 import { autoApprovePermission } from "./permissions.mjs";
 import {
+  HOST_POCKET_BUSY,
+  HOST_SESSION_UNAVAILABLE,
   createLineSplitter,
   extractChunkText,
   findConfigOption,
@@ -88,6 +90,8 @@ export class SessionHost {
 
     this.pocketOptions = spec.pocket || null;
     this.pocket = null;
+    this.pocketError = "";
+    this.pocketOpenPromise = null;
     this.openingSession=false;
     this.eventLog = [];
     this.pendingPermissions = new Map(); // permId -> { permId, params, selectOption, cancel }
@@ -230,22 +234,38 @@ export class SessionHost {
     this.idleTimer.unref();
   }
 
-  async startPocket() {
+  // Shared mode is decided here; the registry socket stays absent until a
+  // real session exists so discovery never advertises an unavailable session.
+  preparePocket() {
     const paneId = this.pocketOptions?.paneId;
-    if (!validPocketPane(paneId) || paneId !== process.env.HERDR_PANE_ID ||
+    if (!validPocketPane(paneId) ||
         this.initResult?.protocolVersion !== 1 || this.bypassPermissions || this.launchBypass) return;
     try {
-      this.pocketHerdrSession=normalizePocketHerdrSession(process.env.HERDR_SESSION);
-      this.pocket = new PocketBridge(this, makePocketSocketPath(this.hostId,paneId,this.pocketHerdrSession));
-      await this.pocket.listen();
-    } catch {
+      this.pocketHerdrSession=normalizePocketHerdrSession(this.pocketOptions?.herdrSession);
+      this.pocket = new PocketBridge(this, makePocketSocketPath(paneId,this.pocketHerdrSession,this.pocketOptions?.root));
+    } catch (err) {
       // The terminal still works if a safe socket cannot be established.
-      await this.closePocket();
+      this.pocketError = String(err?.message ?? err);
       this.pocket = null;
     }
   }
 
+  openPocket() {
+    if (!this.pocket) return Promise.resolve(false);
+    if (!this.pocketOpenPromise) {
+      this.pocketOpenPromise = this.pocket.listen().then(
+        () => { this.pocketError=""; return true; },
+        (err) => {
+          this.pocketError = String(err?.message ?? err);
+          return false;
+        },
+      );
+    }
+    return this.pocketOpenPromise;
+  }
+
   async closePocket() {
+    await this.pocketOpenPromise;
     await this.pocket?.close();
   }
 
@@ -266,7 +286,7 @@ export class SessionHost {
 
     this.flushMetaNow();
     this.initResult = await this.acp.start();
-    await this.startPocket();
+    this.preparePocket();
 
     // Start Unix domain socket server before optional initialPrompt so callers
     // can connect immediately.
@@ -286,7 +306,7 @@ export class SessionHost {
     if (this.initialPrompt) {
       const created = await this.acp.createSession(this.cwd, this.addDirs);
       this.sessionId = created.sessionId;
-      this.publishPocketSession();
+      await this.publishPocketSession();
       this.captureSessionMeta(created);
       if (this.initialMode) {
         try {
@@ -618,10 +638,16 @@ export class SessionHost {
     });
   }
 
-  reply(socket, id, result = null, error = null, errorCode = undefined) {
+  reply(socket, id, result = null, error = null, errorCode = undefined, errorData = undefined) {
     if (!socket || socket.destroyed) return;
     const payload = error
-      ? { type: "response", id, error: String(error), ...(typeof errorCode === "number" ? { errorCode } : {}) }
+      ? {
+          type: "response",
+          id,
+          error: String(error),
+          ...(typeof errorCode === "number" ? { errorCode } : {}),
+          ...(errorData !== undefined ? { errorData } : {}),
+        }
       : { type: "response", id, result };
     try {
       socket.write(`${JSON.stringify(payload)}\n`);
@@ -647,6 +673,7 @@ export class SessionHost {
           this.reply(socket, id, {
             hostId: this.hostId,
             pocketShared: Boolean(this.pocket),
+            pocketError: this.pocketError || "",
             initResult: this.initResult,
             agentInfo: this.acp.agentInfo,
             agentCapabilities: this.acp.agentCapabilities,
@@ -714,10 +741,10 @@ export class SessionHost {
           try {created=await this.acp.createSession(msg.cwd || this.cwd, msg.additionalDirectories || []);}
           finally {this.openingSession=false;}
           this.sessionId = created.sessionId;
-          this.publishPocketSession();
+          await this.publishPocketSession();
           this.captureSessionMeta(created);
           this.flushMetaNow();
-          this.reply(socket, id, created);
+          this.reply(socket, id, { ...created, pocketError: this.pocketError || "" });
           return;
         }
         case "loadSession":
@@ -779,9 +806,17 @@ export class SessionHost {
           this.reply(socket, id, { ok: true });
           return;
         case "sendPrompt":
-          if(this.pocket && (this.busy || !this.sessionId || msg.sessionId!==this.sessionId)) {
-            this.reply(socket,id,null,"Shared session already running or unavailable",-32042);
-            return;
+          if (this.pocket) {
+            if (this.busy) {
+              this.reply(socket, id, null, "Shared session already running", HOST_POCKET_BUSY, {
+                activePromptCount: this.activePromptCount,
+              });
+              return;
+            }
+            if (!this.sessionId || msg.sessionId !== this.sessionId) {
+              this.reply(socket, id, null, "Shared session is unavailable", HOST_SESSION_UNAVAILABLE);
+              return;
+            }
           }
           // Acknowledge immediately so a client that detaches right after sending
           // does not abort the prompt; completion is delivered via `promptDone`.
@@ -807,7 +842,7 @@ export class SessionHost {
     return true;
   }
 
-  publishPocketSession() {
+  async publishPocketSession() {
     if (!this.pocket || !this.sessionId) return;
     this.pocket.sessionMetadata = {
       paneId:this.pocketOptions.paneId,
@@ -815,6 +850,7 @@ export class SessionHost {
       label:String(this.launchSpec.name || "Lucid ACP").slice(0,100),
       version:1,
     };
+    await this.openPocket();
   }
 
   applyMetaAndReply(socket, id, res, modeOverride = "") {

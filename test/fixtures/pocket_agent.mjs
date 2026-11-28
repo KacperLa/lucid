@@ -15,7 +15,8 @@ for await (const line of lines) {
     if(turn===1) {
       pending=m.id;
       send({id:"mock-permission",method:"session/request_permission",params:{sessionId:SID,
-        toolCall:{toolCallId:"check",title:"Read a fixture"},
+        toolCall:{toolCallId:"check",title:"Read a fixture",kind:"read",
+          locations:[{path:"fixtures/sample.txt"}]},
         options:[{optionId:"yes",name:"Permit the sample read",kind:"allow_once"},
           {optionId:"always",name:"Always allow",kind:"allow_always"},{optionId:"no",name:"Decline",kind:"reject_once"}]}});
     } else {

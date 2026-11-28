@@ -2,14 +2,107 @@ import crypto from "node:crypto";
 import net from "node:net";
 import fs from "node:fs";
 import { privatePocketSocketPath } from "./pocket_socket.mjs";
+import { acquirePocketLock, releasePocketLock } from "./pocket_lock.mjs";
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,90}$/;
-const MAX_INPUT = 20_000;
+const PROMPT_CHARS = 12_000;
+// 12k code units can be 36 KB of UTF-8, and JSON control-character escaping
+// doubles that to 72 KB; 2x headroom keeps every legal prompt line under the cap.
+const MAX_LINE_BYTES = PROMPT_CHARS * 6 * 2;
 const MAX_LOG_BYTES = 6 * 1024 * 1024;
 const MAX_LOG_EVENTS = 1200;
 const MAX_REQUESTS = 4096;
+export const MAX_PENDING_PERMISSIONS = 8;
+const PERMISSION_UNAVAILABLE_TOOL = "pocket-permission";
+const PERMISSION_UNAVAILABLE_TITLE = "Approval needs the Lucid terminal";
+const DETAIL_CHARS = 1000;
+const DETAIL_PATHS = 4;
+const DETAIL_PATH_CHARS = 200;
+// Only path-like keys may contribute preview text; every other rawInput value
+// (commands, content, queries, URLs, diffs) stays in the terminal.
+const DETAIL_PATH_KEYS = ["path", "file_path", "filePath", "filename", "file", "directory", "dir", "cwd"];
+const PREVIEW_KINDS = new Set(["read", "think"]);
 const clamp = (s, n) => typeof s === "string" ? s.slice(0, n) : "";
 const json = (value) => JSON.stringify(value) + "\n";
+
+function previewPaths(toolCall) {
+  const candidates = [];
+  if (Array.isArray(toolCall?.locations)) {
+    for (const location of toolCall.locations) candidates.push(location?.path);
+  }
+  const raw = toolCall?.rawInput;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const key of DETAIL_PATH_KEYS) candidates.push(raw[key]);
+  }
+  const paths = [];
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string" || !candidate) continue;
+    if (!paths.includes(candidate)) paths.push(candidate);
+  }
+  return paths;
+}
+
+// Conservative view of a tool call for the phone approval sheet: reads show
+// their files, thoughts show their kind, everything else needs the terminal.
+export function summarizePermissionInput(toolCall) {
+  const kind = typeof toolCall?.kind === "string" && toolCall.kind ? clamp(toolCall.kind, 60) : "unknown";
+  if (!PREVIEW_KINDS.has(kind)) {
+    return { unavailable: true, reason: `${kind} actions need terminal review` };
+  }
+  if (kind === "think") return { unavailable: false, detail: "kind: think" };
+  const paths = previewPaths(toolCall);
+  if (!paths.length) return { unavailable: true, reason: "No file path was provided" };
+  if (paths.length > DETAIL_PATHS) return { unavailable: true, reason: "Too many files to summarise" };
+  if (paths.some((p) => p.length > DETAIL_PATH_CHARS)) {
+    return { unavailable: true, reason: "A file path is too long to summarise" };
+  }
+  return { unavailable: false, detail: clamp(`kind: ${kind}\npaths: ${paths.join(", ")}`, DETAIL_CHARS) };
+}
+
+function permissionUnavailable(reason) {
+  return {
+    type: "progress",
+    toolId: PERMISSION_UNAVAILABLE_TOOL,
+    title: PERMISSION_UNAVAILABLE_TITLE,
+    status: clamp(reason || "Review this action in the Lucid terminal", 400),
+  };
+}
+
+const PROBE_TIMEOUT_MS = 500;
+const SOCKET_PROBE = Object.freeze({live:"live", dead:"dead", uncertain:"uncertain"});
+
+// Only a refused or missing socket proves that no listener holds it. A timeout,
+// EACCES, or any unexpected error leaves liveness unknown and must be preserved.
+export function classifySocketProbe({ connected=false, code=null, isSocket=true }={}) {
+  if (connected) return SOCKET_PROBE.live;
+  if (!isSocket) return SOCKET_PROBE.uncertain;
+  return code === "ECONNREFUSED" || code === "ENOENT" ? SOCKET_PROBE.dead : SOCKET_PROBE.uncertain;
+}
+
+function probeSocket(socketPath) {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({path: socketPath});
+    let settled = false;
+    const finish = (state) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(state);
+    };
+    socket.setTimeout(PROBE_TIMEOUT_MS, () => finish(classifySocketProbe({code:"ETIMEDOUT"})));
+    socket.once("connect", () => finish(classifySocketProbe({connected:true})));
+    socket.once("error", (error) => finish(classifySocketProbe({code:error?.code})));
+  });
+}
+
+function closeServer(server) {
+  if (!server) return Promise.resolve();
+  return new Promise((resolve) => server.close(() => resolve()));
+}
+
+function sameEntry(a, stat) {
+  return stat && stat.dev === a.dev && stat.ino === a.ino;
+}
 
 function publicUpdate(update) {
   const kind = update?.sessionUpdate;
@@ -30,7 +123,9 @@ function publicUpdate(update) {
     return { type: "plan", entries: (Array.isArray(update.entries) ? update.entries : []).slice(0, 20)
       .map((e) => ({ text: clamp(e?.content, 500), status: clamp(e?.status, 40) })) };
   }
-  return null; // No hidden reasoning, tool inputs/outputs, or filesystem data.
+  // No hidden reasoning, tool outputs, or filesystem data; the permission
+  // `detail` summary is the one deliberate exception for informed approvals.
+  return null;
 }
 
 export class PocketBridge {
@@ -50,18 +145,66 @@ export class PocketBridge {
   }
 
   async listen() {
-    this.server = net.createServer((socket) => this.accept(socket));
-    await new Promise((resolve, reject) => {
-      this.server.once("error", reject);
-      this.server.listen(this.socketPath, () => {
-        this.server.off("error", reject);
-        this.server.on("error", () => this.close().catch(() => {}));
-        resolve();
-      });
-    });
-    try { fs.chmodSync(this.socketPath, 0o600); }
-    catch (error) { await this.close(); throw error; }
+    const lock = await acquirePocketLock(this.socketPath);
+    try {
+      try {
+        await this.bind();
+      } catch (error) {
+        if (error.code !== "EADDRINUSE") throw error;
+        await this.reclaimStaleSocket();
+        await this.bind();
+      }
+    } finally {
+      await releasePocketLock(lock);
+    }
     return this.socketPath;
+  }
+
+  async bind() {
+    const server = net.createServer((socket) => this.accept(socket));
+    this.server = server;
+    try {
+      await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.once("listening", () => {
+          // Shrink the pre-chmod window; the 0700 parent dir already guards the path.
+          try { fs.chmodSync(this.socketPath, 0o600); }
+          catch (error) { server.off("error", reject); reject(error); return; }
+          server.off("error", reject);
+          resolve();
+        });
+        server.listen(this.socketPath);
+      });
+    } catch (error) {
+      // The failed attempt never listens; free it before another try.
+      await closeServer(server);
+      if (this.server === server) this.server = null;
+      throw error;
+    }
+    server.on("error", () => this.close().catch(() => {}));
+  }
+
+  // A crashed predecessor leaves its socket file behind, but only proof that no
+  // listener holds the same inode justifies removing it.
+  async reclaimStaleSocket() {
+    let before;
+    try { before = fs.lstatSync(this.socketPath); }
+    catch (error) {
+      if (error.code === "ENOENT") return;
+      throw error;
+    }
+    // A crash between bind and chmod can leave an owned socket with a mode
+    // other than 0600; the 0700 parent dir makes that leftover safe to reclaim.
+    // Liveness is still checked below, so a live socket is never touched.
+    privatePocketSocketPath(this.socketPath, {existing: "reclaim"});
+    const state = await probeSocket(this.socketPath);
+    if (state === SOCKET_PROBE.live) throw new Error("Pocket bridge is already running for this pane");
+    if (state !== SOCKET_PROBE.dead) throw new Error("Could not verify the Pocket socket is stale for this pane");
+    let after;
+    try { after = fs.lstatSync(this.socketPath); }
+    catch { throw new Error("Pocket socket changed during reclamation"); }
+    if (!after.isSocket() || !sameEntry(before, after)) throw new Error("Pocket socket changed during reclamation");
+    fs.unlinkSync(this.socketPath);
   }
 
   get busy() { return this.host.busy; }
@@ -73,7 +216,7 @@ export class PocketBridge {
   }
 
   mirrorPrompt(text, requestId) {
-    this.emit({ type:"user", id:requestId, text:clamp(text,12000) });
+    this.emit({ type:"user", id:requestId, text:clamp(text,PROMPT_CHARS) });
   }
 
   mirrorDone(reason) { this.emit({type:"done",reason:clamp(reason,90) || "end_turn"}); }
@@ -117,7 +260,7 @@ export class PocketBridge {
       for (let start = 0; start < data.length;) {
         const newline = data.indexOf(10, start);
         const end = newline < 0 ? data.length : newline;
-        if (buffer.length + end - start > MAX_INPUT) { socket.destroy(); return; }
+        if (buffer.length + end - start > MAX_LINE_BYTES) { socket.destroy(); return; }
         buffer = Buffer.concat([buffer, data.subarray(start, end)]);
         if (newline < 0) return;
         start = newline + 1;
@@ -131,6 +274,8 @@ export class PocketBridge {
             socket.end(json(this.sessionMetadata ?? {type:"error",error:"session_unavailable"}));
             return;
           }
+          // Identity check only: paneId/herdrSession are advertised in the
+          // filename and describe, and any same-account peer can read them.
           if (msg.op !== "hello" || msg.version !== 1 || !this.sessionMetadata ||
               msg.paneId !== this.sessionMetadata.paneId ||
               (this.sessionMetadata.herdrSession ?? "default") !== (msg.herdrSession ?? "default")) {
@@ -161,7 +306,7 @@ export class PocketBridge {
     const reply = (ok, error) => this.write(socket, { type: "ack", id, ok, error });
     if (typeof id !== "string" || !SAFE_ID.test(id) || msg.instance !== this.instance) return reply(false, "wrong_session");
     if (msg.op === "prompt") {
-      if (typeof msg.text !== "string" || !msg.text.trim() || msg.text.length > 12000) return reply(false, "invalid_prompt");
+      if (typeof msg.text !== "string" || !msg.text.trim() || msg.text.length > PROMPT_CHARS) return reply(false, "invalid_prompt");
       const hash = crypto.createHash("sha256").update(msg.text).digest("hex");
       const previous = this.requests.get(id);
       if (previous) return reply(previous === hash, previous === hash ? undefined : "request_id_reused");
@@ -182,14 +327,32 @@ export class PocketBridge {
 
   permission(request, sharedId = null) {
     const p = request.params;
-    if (!this.busy || p?.sessionId !== this.host.sessionId || this.pending.size >= 8) return;
+    if (!this.busy || p?.sessionId !== this.host.sessionId) return;
+    const toolTitle = clamp(p.toolCall?.title, 500) || "Tool permission";
+    if (this.pending.size >= MAX_PENDING_PERMISSIONS) {
+      this.emit(permissionUnavailable("Too many approvals are pending"));
+      return;
+    }
     const options = (Array.isArray(p.options) ? p.options : []).slice(0, 24)
       .filter((item) => item && typeof item.optionId === "string" && item.optionId.length <= 128 &&
         ["allow_once", "reject_once"].includes(item.kind))
       .map((item) => ({ id: item.optionId, name: clamp(item.name, 160), kind: item.kind }));
-    if (!options.length || new Set(options.map(x => x.id)).size !== options.length) return;
+    if (!options.length) {
+      this.emit(permissionUnavailable("No one-time approval option was offered"));
+      return;
+    }
+    if (new Set(options.map(x => x.id)).size !== options.length) {
+      this.emit(permissionUnavailable("Duplicate approval options"));
+      return;
+    }
+    const preview = summarizePermissionInput(p.toolCall);
+    if (preview.unavailable) {
+      this.emit(permissionUnavailable(preview.reason));
+      return;
+    }
     const id = sharedId;
-    const view = { type: "permission", permissionId: id, title: clamp(p.toolCall?.title, 500) || "Tool permission", options };
+    const view = { type: "permission", permissionId: id, title: toolTitle,
+      detail: preview.detail, options };
     this.pending.set(id, { view });
     this.emit(view);
   }

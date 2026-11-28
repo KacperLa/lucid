@@ -1,7 +1,7 @@
 # AGENTS.md — lucid project rules
 
 ## Runtime & UI Invariants
-- **Node.js `>= 20` ESM, zero runtime dependencies**: Never add runtime entries to `dependencies` in `package.json`. Use built-in `node:*` modules only.
+- **Node.js `>= 20.8.0` ESM, zero runtime dependencies**: Never add runtime entries to `dependencies` in `package.json`. Use built-in `node:*` modules only.
 - **Transparent background**: Never emit opaque SGR background sequences across views, markdown, diffs, modals, or Swarm panes. Keep 0 opaque bg and 0 column width overflow across all 5 themes in `npm run preview`.
 - **Default behavior & UX contracts**: Keep `DEFAULT_CONFIG.mode === "auto"`, keep permission modals immediately responsive (no keystroke-swallowing delay), and keep `buildPromptBlocks` compatible when `mentionSourceText` is omitted.
 
