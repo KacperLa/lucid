@@ -14,8 +14,54 @@ const MAX_REQUESTS = 4096;
 export const MAX_PENDING_PERMISSIONS = 8;
 const PERMISSION_UNAVAILABLE_TOOL = "pocket-permission";
 const PERMISSION_UNAVAILABLE_TITLE = "Approval needs the Lucid terminal";
+const DETAIL_CHARS = 1000;
+const DETAIL_PATHS = 4;
+const DETAIL_DEPTH = 3;
+const DETAIL_KEYS = 12;
+const DETAIL_ITEMS = 8;
+const DETAIL_STRING = 300;
+const SECRET_KEY = /token|secret|password|passwd|api[-_]?key|authorization|cookie|credential/i;
 const clamp = (s, n) => typeof s === "string" ? s.slice(0, n) : "";
 const json = (value) => JSON.stringify(value) + "\n";
+
+// Bounded, redacted view of a tool call for the phone approval sheet.
+function sanitizeInput(value, depth, seen) {
+  if (value === null) return null;
+  const kind = typeof value;
+  if (kind === "string") return clamp(value, DETAIL_STRING);
+  if (kind === "number") return Number.isFinite(value) ? value : String(value);
+  if (kind === "boolean") return value;
+  if (kind === "bigint") return `${value}n`;
+  if (kind !== "object") return "[unserializable]";
+  if (seen.has(value)) return "[cycle]";
+  if (depth >= DETAIL_DEPTH) return Array.isArray(value) ? "[array]" : "[object]";
+  seen.add(value);
+  let out;
+  if (Array.isArray(value)) {
+    out = value.slice(0, DETAIL_ITEMS).map((item) => sanitizeInput(item, depth + 1, seen));
+  } else {
+    out = {};
+    let count = 0;
+    for (const [key, item] of Object.entries(value)) {
+      if (count++ >= DETAIL_KEYS) break;
+      out[clamp(key, 80)] = SECRET_KEY.test(key) ? "[redacted]" : sanitizeInput(item, depth + 1, seen);
+    }
+  }
+  seen.delete(value);
+  return out;
+}
+
+export function summarizePermissionInput(toolCall) {
+  const lines = [];
+  if (typeof toolCall?.kind === "string" && toolCall.kind) lines.push(`kind: ${clamp(toolCall.kind, 60)}`);
+  const paths = (Array.isArray(toolCall?.locations) ? toolCall.locations : [])
+    .map((location) => clamp(location?.path, 200)).filter(Boolean).slice(0, DETAIL_PATHS);
+  if (paths.length) lines.push(`paths: ${paths.join(", ")}`);
+  if (toolCall?.rawInput !== undefined && toolCall.rawInput !== null) {
+    lines.push(`input: ${JSON.stringify(sanitizeInput(toolCall.rawInput, 0, new Set()))}`);
+  }
+  return clamp(lines.join("\n"), DETAIL_CHARS);
+}
 
 function permissionUnavailable(toolTitle, reason) {
   return {
@@ -55,7 +101,9 @@ function publicUpdate(update) {
     return { type: "plan", entries: (Array.isArray(update.entries) ? update.entries : []).slice(0, 20)
       .map((e) => ({ text: clamp(e?.content, 500), status: clamp(e?.status, 40) })) };
   }
-  return null; // No hidden reasoning, tool inputs/outputs, or filesystem data.
+  // No hidden reasoning, tool outputs, or filesystem data; the permission
+  // `detail` summary is the one deliberate exception for informed approvals.
+  return null;
 }
 
 export class PocketBridge {
@@ -244,7 +292,8 @@ export class PocketBridge {
       return;
     }
     const id = sharedId;
-    const view = { type: "permission", permissionId: id, title: toolTitle, options };
+    const view = { type: "permission", permissionId: id, title: toolTitle,
+      detail: summarizePermissionInput(p.toolCall), options };
     this.pending.set(id, { view });
     this.emit(view);
   }
