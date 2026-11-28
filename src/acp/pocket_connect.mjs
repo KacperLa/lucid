@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import net from "node:net";
 import { once } from "node:events";
-import { isPocketSocketName, pocketRegistryDir, privatePocketSocketPath, validPocketPane } from "./pocket_socket.mjs";
+import { isPocketSocketName, normalizePocketHerdrSession, pocketRegistryDir, privatePocketSocketPath, validPocketPane } from "./pocket_socket.mjs";
 
 async function describe(file) {
   const socket = net.createConnection({path:privatePocketSocketPath(file,{existing:true})});
@@ -15,9 +15,9 @@ async function describe(file) {
       if (reply.length + chunk.length > 1000) break;
       reply = Buffer.concat([reply,chunk]);
       if (!reply.includes(10)) continue;
-      const {version,paneId,label} = JSON.parse(reply.toString("utf8"));
+      const {version,paneId,label,herdrSession} = JSON.parse(reply.toString("utf8"));
       if (version === 1 && validPocketPane(paneId) && typeof label === "string" && label.length <= 100) {
-        return {paneId,label,file};
+        return {paneId,label,file,herdrSession:normalizePocketHerdrSession(herdrSession)};
       }
       break;
     }
@@ -39,7 +39,8 @@ export async function discoverPocket(root=pocketRegistryDir(), probe=describe) {
       try { return await probe(path.join(root,d.name)); } catch { return null; }
     }));
     for (const entry of group) if (entry) {
-      matches.set(entry.paneId,matches.has(entry.paneId)?null:entry);
+      const index=JSON.stringify([entry.herdrSession,entry.paneId]);
+      matches.set(index,matches.has(index)?null:entry);
     }
   }
   return [...matches.values()].filter(Boolean);
@@ -50,7 +51,8 @@ export async function pocketConnect(args,input=process.stdin,output=process.stdo
   if (!(action==="list" && args.length===1) && !(action==="connect" && args.length===2 && validPocketPane(paneId))) {
     throw new Error("Usage: lucid pocket list | lucid pocket connect <pane>");
   }
-  const sessions=await discoverPocket();
+  const herdrSession=normalizePocketHerdrSession(process.env.HERDR_SESSION);
+  const sessions=(await discoverPocket()).filter(entry=>entry.herdrSession===herdrSession);
   if (action==="list") {
     output.write(JSON.stringify({version:1,sessions:sessions.map(({paneId,label})=>({paneId,label}))})+"\n");
     return;
@@ -75,7 +77,7 @@ export async function pocketConnect(args,input=process.stdin,output=process.stdo
     let hello;
     try {hello=JSON.parse(prefix.toString("utf8"));} catch {socket.destroy();return;}
     if(hello?.op!=="hello" || hello?.version!==1) {socket.destroy();return;}
-    socket.write(JSON.stringify({op:"hello",version:1,paneId,
+    socket.write(JSON.stringify({op:"hello",version:1,paneId,herdrSession,
       instance:typeof hello.instance==="string"?hello.instance:undefined,
       after:Number.isSafeInteger(hello.after)?hello.after:undefined})+"\n");
     if(newline+1<bytes.length) socket.write(bytes.subarray(newline+1));

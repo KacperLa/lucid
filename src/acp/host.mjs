@@ -5,7 +5,7 @@ import { AcpClient, hotSwapAcpClient } from "./client.mjs";
 import { resolveAgyDataDir, saveAgyOrchestratorSettings } from "./agy_state.mjs";
 import { ensureSecureBgDir, removeBgFiles, writeBgMeta } from "./bg_registry.mjs";
 import { PocketBridge } from "./pocket_bridge.mjs";
-import { makePocketSocketPath, validPocketPane } from "./pocket_socket.mjs";
+import { makePocketSocketPath, normalizePocketHerdrSession, validPocketPane } from "./pocket_socket.mjs";
 import { autoApprovePermission } from "./permissions.mjs";
 import {
   createLineSplitter,
@@ -235,7 +235,8 @@ export class SessionHost {
     if (!validPocketPane(paneId) || paneId !== process.env.HERDR_PANE_ID ||
         this.initResult?.protocolVersion !== 1 || this.bypassPermissions || this.launchBypass) return;
     try {
-      this.pocket = new PocketBridge(this, makePocketSocketPath(this.hostId));
+      this.pocketHerdrSession=normalizePocketHerdrSession(process.env.HERDR_SESSION);
+      this.pocket = new PocketBridge(this, makePocketSocketPath(this.hostId,paneId,this.pocketHerdrSession));
       await this.pocket.listen();
     } catch {
       // The terminal still works if a safe socket cannot be established.
@@ -810,6 +811,7 @@ export class SessionHost {
     if (!this.pocket || !this.sessionId) return;
     this.pocket.sessionMetadata = {
       paneId:this.pocketOptions.paneId,
+      herdrSession:this.pocketHerdrSession,
       label:String(this.launchSpec.name || "Lucid ACP").slice(0,100),
       version:1,
     };

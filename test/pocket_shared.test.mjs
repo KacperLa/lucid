@@ -5,7 +5,7 @@ import { mkdtempSync, existsSync, lstatSync, chmodSync, readdirSync, rmSync, sym
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { makePocketSocketPath, privatePocketSocketPath } from "../src/acp/pocket_socket.mjs";
+import { makePocketSocketPath, pocketPaneIndex, privatePocketSocketPath } from "../src/acp/pocket_socket.mjs";
 import { PocketBridge } from "../src/acp/pocket_bridge.mjs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -32,11 +32,12 @@ test("the built-in connector discovers multiple sockets and shares prompts and p
   const dir=mkdtempSync(path.join(tmpdir(),"lucid-shared-"));
   const hostId="shared-smoke";
   const socketPath=path.join(dir,"h.sock");
-  const oldHome=process.env.HOME, oldPane=process.env.HERDR_PANE_ID;
+  const oldHome=process.env.HOME, oldPane=process.env.HERDR_PANE_ID, oldSession=process.env.HERDR_SESSION;
+  delete process.env.HERDR_SESSION;
   process.env.HOME=dir;
   process.env.HERDR_PANE_ID="w1:p2";
   const registry=path.join(dir,".lucid-pocket");
-  const pocketSocket=makePocketSocketPath(hostId,registry);
+  const pocketSocket=makePocketSocketPath(hostId,"w1:p2","default",registry);
   const launchSpec={name:"Mock ACP",command:process.execPath,args:[fixture]};
   // Exercise the real SessionHost dispatcher with an in-process imitation of
   // the TUI's Unix socket. The private bridge and ACP stdio are real.
@@ -70,6 +71,7 @@ test("the built-in connector discovers multiple sockets and shares prompts and p
     await host.acp.stop(host.sessionId);
     if (oldHome===undefined) delete process.env.HOME; else process.env.HOME=oldHome;
     if (oldPane===undefined) delete process.env.HERDR_PANE_ID; else process.env.HERDR_PANE_ID=oldPane;
+    if (oldSession===undefined) delete process.env.HERDR_SESSION; else process.env.HERDR_SESSION=oldSession;
     rmSync(dir,{recursive:true,force:true});
   });
   process.env.HERDR_PANE_ID="w1:p2";
@@ -87,7 +89,7 @@ test("the built-in connector discovers multiple sockets and shares prompts and p
   assert.equal(lstatSync(registry).mode & 0o777,0o700);
   assert.deepEqual(readdirSync(registry),[path.basename(pocketSocket)]);
   assert.deepEqual((await list()).sessions,[{paneId:"w1:p2",label:"Mock ACP"}]);
-  const secondBridge=new PocketBridge(host,makePocketSocketPath("another-host",registry));
+  const secondBridge=new PocketBridge(host,makePocketSocketPath("another-host","w1:p3","default",registry));
   t.after(()=>secondBridge.close());
   await secondBridge.listen();
   secondBridge.sessionMetadata={version:1,paneId:"w1:p3",label:"Other ACP"};
@@ -161,4 +163,40 @@ test("Unix Pocket rejects permissive directories, symlinks and non-sockets",{ski
   symlinkSync(dir,alias);
   assert.throws(()=>privatePocketSocketPath(path.join(alias,"pocket.sock")),/private/);
 
+});
+
+test("pane index is stable across launches and separated by pane and Herdr session",()=>{
+  const a=pocketPaneIndex("default","w1:p2");
+  assert.equal(a,pocketPaneIndex(undefined,"w1:p2"));
+  assert.notEqual(a,pocketPaneIndex("work","w1:p2"));
+  assert.notEqual(a,pocketPaneIndex("default","w1:p3"));
+  assert.throws(()=>pocketPaneIndex("bad/name","w1:p2"));
+  assert.throws(()=>pocketPaneIndex("default","not-a-pane"));
+});
+
+test("an indexed bridge refuses the same pane ID under a different Herdr session",t=>{
+  const dir=mkdtempSync(path.join(tmpdir(),"lucid-scope-"));
+  const filename=makePocketSocketPath("scope-test","w1:p2","work",path.join(dir,".lucid-pocket"));
+  const host={busy:false,scheduleIdleCheck(){}};
+  const bridge=new PocketBridge(host,filename);
+  t.after(async()=>{await bridge.close();rmSync(dir,{recursive:true,force:true});});
+  bridge.sessionMetadata={version:1,paneId:"w1:p2",herdrSession:"work",label:"Mock ACP"};
+  function firstReply(payload) {
+    const socket=new EventEmitter();
+    const replies=[];
+    socket.writableLength=0;
+    socket.write=socket.end=msg=>replies.push(JSON.parse(msg));
+    socket.destroy=()=>{socket.destroyed=true;socket.emit("close");};
+    bridge.accept(socket);
+    try {
+      socket.emit("data",Buffer.from(JSON.stringify(payload)+"\n"));
+      return replies[0];
+    } finally {socket.destroy();}
+  }
+  assert.equal(firstReply({op:"describe",version:1}).herdrSession,"work");
+  assert.equal(firstReply({op:"hello",version:1,paneId:"w1:p2",herdrSession:"default"}).error,"authentication_failed");
+  const hello=firstReply({op:"hello",version:1,paneId:"w1:p2",herdrSession:"work"});
+  assert.equal(hello.type,"hello");
+  assert.equal(hello.paneId,"w1:p2");
+  assert.equal(hello.herdrSession,"work");
 });

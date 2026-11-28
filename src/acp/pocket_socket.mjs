@@ -38,11 +38,25 @@ export const validPocketPane = (value) => typeof value === "string" && /^[A-Za-z
 
 
 export const pocketRegistryDir = () => path.join(os.homedir(), ".lucid-pocket");
-export const isPocketSocketName = (name) => /^pocket-[0-9a-f]{20}\.sock$/.test(name);
+export const isPocketSocketName = (name) => /^p2-[0-9a-f]{32}\.sock$/.test(name);
+const hash = (value) => crypto.createHash("sha256").update(value,"utf8").digest("hex");
 
-export function makePocketSocketPath(hostId, root = pocketRegistryDir()) {
+export function normalizePocketHerdrSession(value) {
+  if (value === undefined || value === "" || value === "default") return "default";
+  if (typeof value !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(value) ||
+      value === "." || value === ".." || value.startsWith("-")) throw new Error("Invalid Herdr session");
+  return value;
+}
+
+export function pocketPaneIndex(herdrSession,paneId) {
+  if (!validPocketPane(paneId)) throw new Error("Invalid Herdr pane");
+  return hash(`lucid-pocket-v2\0${normalizePocketHerdrSession(herdrSession)}\0${paneId}`).slice(0,20);
+}
+
+export function makePocketSocketPath(hostId, paneId, herdrSession, root = pocketRegistryDir()) {
   try { fs.mkdirSync(root,{mode:0o700}); }
   catch (error) { if (error.code !== "EEXIST") throw error; }
-  const name = crypto.createHash("sha256").update(hostId).digest("hex").slice(0,20);
-  return privatePocketSocketPath(path.join(root,`pocket-${name}.sock`));
+  // The suffix allows independent sessions to bind without overwriting a live socket.
+  const name = pocketPaneIndex(herdrSession,paneId)+hash(hostId).slice(0,12);
+  return privatePocketSocketPath(path.join(root,`p2-${name}.sock`));
 }

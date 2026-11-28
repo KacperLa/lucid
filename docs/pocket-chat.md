@@ -1,13 +1,15 @@
 # Lucid in Herdr Pocket
 
-Install Lucid so `lucid` and its Node runtime are on the host account’s SSH PATH. Then open a Herdr pane and run:
+Install this Lucid fork on the Herdr host, then run `lucid` in a Herdr pane:
 
 ```sh
 lucid
 ```
 
-The regular interactive TUI starts as usual. With a hosted ACP v1 session, Lucid privately registers the pane on that account. Refresh **Agents** in Pocket and tap the Lucid entry to open native chat. **Spaces** still opens the terminal. If you launch Lucid in two Herdr panes, Pocket can discover both. No per-session flags, launcher, token file, TCP port, or SSH forwarding are required.
+The interactive TUI starts normally. A fresh hosted ACP v1 session also registers a private Unix socket automatically. Run Lucid as the same account Pocket connects to. There are no launch flags, wrapper scripts, tokens, or TCP listeners. No Herdr fork is required.
 
-Pocket uses its existing authenticated SSH connection and Lucid’s built-in machine interface. Each bridge uses a Unix socket restricted to the SSH account in an owner-only directory; it is not a network listener. Run Lucid under the same account Pocket connects to. Discovery is read-only. An ambiguous pane is not opened. If a safe socket is unavailable, the TUI still works. Direct and permission-bypass sessions do not register.
+Pocket reads the registry using SFTP over its already authenticated SSH connection. The filename carries a short hash of the Herdr session name and full pane ID, plus a per-launch suffix. That lets Pocket identify a candidate without opening every socket. When an agent is tapped, Pocket verifies the selected socket’s session and pane and checks both again when opening chat. A missing match opens the terminal; failed or ambiguous verification asks you to retry. **Spaces** always opens the TUI.
 
-Both views share prompts, replies, progress, and one-time permissions. An approval decided in one view is closed in both. A fresh hosted conversation registers automatically; attaching to a saved session is not part of the Pocket preview yet.
+The SSH server must allow SFTP and local Unix-socket forwarding (`AllowStreamLocalForwarding local` or `yes`). The registry is `~/.lucid-pocket` (mode 0700); sockets are mode 0600. Use Pocket Beta 27 or later with pane-indexed sockets. Restart Lucid sessions launched with the older fork to get indexed discovery. If multiple live Lucid instances claim the same Herdr pane, close the duplicate before retrying.
+
+Both views share prompts, replies, progress, and one-time permissions. An approval decided in one view is closed in both. Direct, resumed, and permission-bypass sessions do not register.

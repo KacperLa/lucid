@@ -132,7 +132,8 @@ export class PocketBridge {
             return;
           }
           if (msg.op !== "hello" || msg.version !== 1 || !this.sessionMetadata ||
-              msg.paneId !== this.sessionMetadata.paneId) {
+              msg.paneId !== this.sessionMetadata.paneId ||
+              (this.sessionMetadata.herdrSession ?? "default") !== (msg.herdrSession ?? "default")) {
             socket.end(json({type:"error",error:"authentication_failed"})); return;
           }
           clearTimeout(deadline);
@@ -143,7 +144,8 @@ export class PocketBridge {
           const oldest = this.log[0]?.seq ?? this.sequence + 1;
           const same = msg.instance === this.instance && Number.isSafeInteger(msg.after) && msg.after >= oldest - 1 && msg.after <= this.sequence;
           const after = same ? msg.after : oldest - 1;
-          this.write(socket, { type: "hello", version: 1, instance: this.instance, reset: !same,
+          this.write(socket, { type: "hello", version: 1, paneId:this.sessionMetadata.paneId,
+            herdrSession:this.sessionMetadata.herdrSession ?? "default", instance: this.instance, reset: !same,
             truncated: !same && oldest > 1, after, busy: this.busy, pending: [...this.pending.values()].map((p) => p.view) });
           for (const e of this.log) if (e.seq > after && !this.write(socket, e.line)) return;
           this.write(socket, {type: "synced", seq: this.sequence});
