@@ -17,7 +17,7 @@ The SSH server must allow SFTP and local Unix-socket forwarding (`AllowStreamLoc
 ## Trust model
 
 - The only access control is the filesystem: the 0700 registry and 0600 sockets restrict access to the Lucid/Pocket Unix account. Lucid refuses to register if that directory is not private and owned by the account.
-- Any process running as that account can discover the sockets, read `describe` metadata (`label`, `paneId`, `herdrSession`), prompt the agent, and approve permissions. `paneId` and `herdrSession` identify a session; they are derived from the advertised filename and are not credentials.
+- Any process running as that account can discover the sockets, read `describe` metadata (`label`, `paneId`, `herdrSession`), prompt the agent, and approve permissions. `paneId` and `herdrSession` identify a session; they are hashed into the advertised filename and also returned by `describe`; they are not credentials.
 - There is no token or cryptographic authentication. A secret stored in the same 0700 directory would be readable by the same account, so it would not add a boundary. Treat the account as the security boundary: anything that can run as it can drive the chat and click approvals.
 
 For diagnostics, `lucid pocket list --root <dir>` inspects a registry other than the account's default.
