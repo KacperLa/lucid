@@ -151,6 +151,7 @@ export class HostAcpClient extends EventEmitter {
 
     const snapshot = await this.request("attach", {}, timeoutMs);
     this.pocketShared=Boolean(snapshot.pocketShared);
+    this.pocketError=snapshot.pocketError || "";
     this.hostId = snapshot.hostId || this.hostId;
     this.agentInfo = snapshot.agentInfo || snapshot.initResult?.agentInfo || null;
     this.agentCapabilities = snapshot.agentCapabilities || snapshot.initResult?.agentCapabilities || {};

@@ -236,13 +236,14 @@ export class SessionHost {
   // real session exists so discovery never advertises an unavailable session.
   preparePocket() {
     const paneId = this.pocketOptions?.paneId;
-    if (!validPocketPane(paneId) || paneId !== process.env.HERDR_PANE_ID ||
+    if (!validPocketPane(paneId) ||
         this.initResult?.protocolVersion !== 1 || this.bypassPermissions || this.launchBypass) return;
     try {
-      this.pocketHerdrSession=normalizePocketHerdrSession(process.env.HERDR_SESSION);
+      this.pocketHerdrSession=normalizePocketHerdrSession(this.pocketOptions?.herdrSession);
       this.pocket = new PocketBridge(this, makePocketSocketPath(paneId,this.pocketHerdrSession));
-    } catch {
+    } catch (err) {
       // The terminal still works if a safe socket cannot be established.
+      this.pocketError = String(err?.message ?? err);
       this.pocket = null;
     }
   }
@@ -251,7 +252,7 @@ export class SessionHost {
     if (!this.pocket) return Promise.resolve(false);
     if (!this.pocketOpenPromise) {
       this.pocketOpenPromise = this.pocket.listen().then(
-        () => true,
+        () => { this.pocketError=""; return true; },
         (err) => {
           this.pocketError = String(err?.message ?? err);
           return false;
@@ -664,6 +665,7 @@ export class SessionHost {
           this.reply(socket, id, {
             hostId: this.hostId,
             pocketShared: Boolean(this.pocket),
+            pocketError: this.pocketError || "",
             initResult: this.initResult,
             agentInfo: this.acp.agentInfo,
             agentCapabilities: this.acp.agentCapabilities,
