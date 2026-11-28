@@ -355,3 +355,23 @@ test("file lock fallback waits for a live holder and releases its own lock", asy
   await releaseFileLock(lock);
   assert.equal(existsSync(lockPath), false);
 });
+
+test("Linux registration reports an unsupported Node runtime before binding", async () => {
+  await assert.rejects(() => acquirePocketLock("/unused.sock", {
+    platform: "linux", nodeVersion: "20.7.0",
+  }), /requires Node\.js 20\.8\.0 or newer \(running 20\.7\.0\)/);
+});
+
+test("file lock fallback identifies an unfinished lock without deleting it", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "lucid-file-lock-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const socketPath = path.join(dir, "pane.sock");
+  const lockPath = `${socketPath}.lock`;
+  writeFileSync(lockPath, "", { mode: 0o600 });
+
+  await assert.rejects(() => acquirePocketLock(socketPath, {
+    platform: "darwin", waitMs: 0,
+  }), (error) => error.message.includes(`owner unknown for lock ${lockPath}`) &&
+    error.message.includes("if no Lucid process uses this pane"));
+  assert.equal(readFileSync(lockPath, "utf8"), "");
+});

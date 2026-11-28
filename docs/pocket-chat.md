@@ -14,6 +14,12 @@ Pocket reads the registry using SFTP over its already authenticated SSH connecti
 
 The SSH server must allow SFTP and local Unix-socket forwarding (`AllowStreamLocalForwarding local` or `yes`). The registry is `.lucid-pocket` (mode 0700) in the account's home directory — the passwd home that SFTP reports, not `$HOME` — and sockets are mode 0600. Lucid and Pocket must both come from the current KacperLa forks: socket names and the chat protocol are not backward compatible with older builds. Because the name is deterministic, a second live Lucid in the same Herdr pane cannot register a duplicate socket; it keeps running in the terminal with a `Pocket chat unavailable: …` warning.
 
+## Host requirements and recovery
+
+Use Node.js 20.8.0 or newer. On Linux, the OS releases the registration lock when the Lucid host exits, including after a crash. Connecting from a Mac to a Linux host uses the Linux behavior.
+
+Running Lucid on macOS uses a file lock. If the host exits abruptly, the lock can remain and block Pocket chat registration for that pane. The TUI warning shows the lock file path. Verify that no Lucid process is using that pane, remove only the indicated `.lock` file, and restart Lucid in the pane. If a process still owns the pane, leave its lock in place.
+
 ## Trust model
 
 - The only access control is the filesystem: the 0700 registry and 0600 sockets restrict access to the Lucid/Pocket Unix account. Lucid refuses to register if that directory is not private and owned by the account.
