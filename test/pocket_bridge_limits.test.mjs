@@ -36,7 +36,7 @@ function harness(t) {
   const socket = fakeSocket();
   t.after(async () => { await bridge.close(); rmSync(dir, { recursive: true, force: true }); });
   bridge.accept(socket);
-  socket.emit("data", Buffer.from(JSON.stringify({ op: "hello", version: 2, paneId: PANE_ID }) + "\n"));
+  socket.emit("data", Buffer.from(JSON.stringify({ op: "hello", version: 3, paneId: PANE_ID }) + "\n"));
   const hello = socket.replies.find((reply) => reply.type === "hello");
   assert.ok(hello, "bridge authenticates the test peer");
   socket.replies.length = 0;

@@ -374,11 +374,13 @@ export class SessionHost {
       return;
     }
     const permId = `perm_${this.nextPermId++}`;
-    this.pendingPermissions.set(permId, { permId, ...req });
+    const view = this.pocket?.permissionSnapshot(req.params ?? {});
+    this.pendingPermissions.set(permId, { ...req, permId, view });
+    req.onClosed?.(() => this.resolveHostedPermission(permId, undefined, true, true));
     this.updatedAt = Date.now();
     this.flushMetaNow();
-    this.sendToClient({ type: "permissionRequest", permId, params: req.params });
-    this.pocket?.permission(req,permId);
+    this.sendToClient({ type: "permissionRequest", permId, params: req.params, view });
+    this.pocket?.permission(req, permId, view);
   }
 
   ensureOrchestratorStream() {
@@ -699,6 +701,7 @@ export class SessionHost {
             pendingPermissions: [...this.pendingPermissions.values()].map((p) => ({
               permId: p.permId,
               params: p.params,
+              view: p.view,
             })),
           });
           return;
@@ -838,13 +841,15 @@ export class SessionHost {
     }
   }
 
-  resolveHostedPermission(permId,optionId,cancelled) {
+  resolveHostedPermission(permId,optionId,cancelled,alreadyClosed = false) {
     const entry=this.pendingPermissions.get(permId);
     if(!entry || (!cancelled && !entry.params?.options?.some?.(option=>option?.optionId===optionId))) return false;
     this.pendingPermissions.delete(permId);
-    if(cancelled) entry.cancel(); else entry.selectOption(optionId);
+    if (!alreadyClosed) {
+      if (cancelled) entry.cancel(); else entry.selectOption(optionId);
+    }
     this.pocket?.mirrorPermissionResolved(permId,optionId,cancelled);
-    if(this.pocket) this.sendToClient({type:"permissionResolved",permId});
+    if (this.pocket || alreadyClosed) this.sendToClient({type:"permissionResolved",permId});
     this.flushMetaNow();
     return true;
   }
@@ -958,7 +963,10 @@ export class SessionHost {
     } catch (err) {
       errorMessage = err?.message || String(err);
     } finally {
-      if (this.pocketTurn === turn) this.pocketTurn = null;
+      if (turn && this.pocketTurn === turn) {
+        for (const id of this.pendingPermissions.keys()) this.resolveHostedPermission(id, undefined, true);
+        this.pocketTurn = null;
+      }
       this.activePromptCount = Math.max(0, this.activePromptCount - 1);
       if (this.activePromptCount === 0) {
         this.busy = false;

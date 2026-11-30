@@ -190,7 +190,7 @@ export class HostAcpClient extends EventEmitter {
     }
 
     if (msg.type === "permissionRequest") {
-      this.emit("permissionRequest", this.makePermissionHandle(msg.permId, msg.params));
+      this.emit("permissionRequest", this.makePermissionHandle(msg.permId, msg.params, msg.view));
       return;
     }
 
@@ -214,10 +214,10 @@ export class HostAcpClient extends EventEmitter {
     }
   }
 
-  makePermissionHandle(permId, params) {
+  makePermissionHandle(permId, params, view) {
     let settled = false;
     return {
-      params, permId,
+      params, permId, view,
       selectOption: (optionId) => {
         if (settled) return;
         settled = true;

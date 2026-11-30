@@ -161,7 +161,7 @@ test("Pocket discovers multiple sockets and shares prompts and permissions",{
     await once(socket,"connect");
     const lines=readline.createInterface({input:socket})[Symbol.asyncIterator]();
     const send=msg=>socket.write(JSON.stringify(msg)+"\n");
-    send({op:"hello",version:2,paneId:"w1:p2",herdrSession:"default",instance,after});
+    send({op:"hello",version:3,paneId:"w1:p2",herdrSession:"default",instance,after});
     const take=async pred=>{
       for(let i=0;i<1000;i++){
         const line=await lines.next();
@@ -298,8 +298,8 @@ test("an indexed bridge refuses the same pane ID under a different Herdr session
     } finally {socket.destroy();}
   }
   assert.equal(firstReply({op:"describe",version:1}).herdrSession,"work");
-  assert.equal(firstReply({op:"hello",version:2,paneId:"w1:p2",herdrSession:"default"}).error,"authentication_failed");
-  const hello=firstReply({op:"hello",version:2,paneId:"w1:p2",herdrSession:"work"});
+  assert.equal(firstReply({op:"hello",version:3,paneId:"w1:p2",herdrSession:"default"}).error,"authentication_failed");
+  const hello=firstReply({op:"hello",version:3,paneId:"w1:p2",herdrSession:"work"});
   assert.equal(hello.type,"hello");
   assert.equal(hello.paneId,"w1:p2");
   assert.equal(hello.herdrSession,"work");

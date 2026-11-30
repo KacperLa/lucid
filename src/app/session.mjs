@@ -537,7 +537,7 @@ export function applyHostSnapshot(app, snapshot) {
 
   if (Array.isArray(snapshot.pendingPermissions) && app.acp?.makePermissionHandle) {
     for (const perm of snapshot.pendingPermissions) {
-      app.enqueuePermissionRequest(app.acp.makePermissionHandle(perm.permId, perm.params));
+      app.enqueuePermissionRequest(app.acp.makePermissionHandle(perm.permId, perm.params, perm.view));
     }
   }
 

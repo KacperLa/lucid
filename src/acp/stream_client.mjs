@@ -215,7 +215,11 @@ export class OrchestratorStreamClient extends EventEmitter {
 
     this.permissionBridge = new PermissionBridgeServer({ bgDir: this.bgDir });
     this.permissionBridge.on("permissionRequest", (req) => {
-      this.emit("permissionRequest", req);
+      if (!this.activeTurn || this.activeTurn.cancelled) {
+        req.cancel();
+        return;
+      }
+      this.emit("permissionRequest", { ...req, params: { ...req.params, sessionId: this.sessionId } });
     });
   }
 

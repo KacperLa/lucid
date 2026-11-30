@@ -16,7 +16,9 @@ const MAX_REQUESTS = 4096;
 const clamp = (s, n) => typeof s === "string" ? s.slice(0, n) : "";
 const json = (value) => JSON.stringify(value) + "\n";
 
-const CHAT_VERSION = 2;
+const CHAT_VERSION = 3;
+const CHAT_LINE_BYTES = 400_000;
+const CHAT_LARGE_RECORD_BYTES = 8 * 1024 * 1024;
 const PROBE_TIMEOUT_MS = 500;
 const SOCKET_PROBE = Object.freeze({live:"live", dead:"dead", uncertain:"uncertain"});
 
@@ -190,11 +192,22 @@ export class PocketBridge {
 
   write(socket, value) {
     if (!socket || socket.destroyed) return false;
-    const line = typeof value === "string" ? value : json(value);
-    if (socket.writableLength + Buffer.byteLength(line) > MAX_LOG_BYTES + 512000) {
+    let line = typeof value === "string" ? value : json(value);
+    let bytes = Buffer.byteLength(line) - 1; // excluding the trailing newline
+    if (bytes > CHAT_LARGE_RECORD_BYTES && ["permission", "pendingPermission"].includes(value?.type)) {
+      // Do not send an actionable approval unless the complete prompt fits.
+      line = json({type:value.type, seq:value.seq, permissionId:value.permissionId,
+        title:"Approval too large to display", description:"Review the full approval in the Lucid terminal.",
+        options:[], cancelLabel:value.cancelLabel});
+      bytes = Buffer.byteLength(line) - 1;
+    }
+    const header = bytes > CHAT_LINE_BYTES ? json({type:"largeRecord", bytes}) : "";
+    const queueLimit = MAX_LOG_BYTES + 512000 + CHAT_LARGE_RECORD_BYTES;
+    if (bytes > CHAT_LARGE_RECORD_BYTES || socket.writableLength + bytes + 1 + Buffer.byteLength(header) > queueLimit) {
       socket.destroy();
       return false;
     }
+    if (header) socket.write(header);
     socket.write(line);
     return true;
   }
@@ -206,7 +219,7 @@ export class PocketBridge {
     this.log.push({ seq: this.sequence, line, bytes });
     this.logBytes += bytes;
     while (this.log.length > MAX_LOG_EVENTS || this.logBytes > MAX_LOG_BYTES) this.logBytes -= this.log.shift().bytes;
-    this.write(this.socket, replay === event ? line : json({ ...event, seq }));
+    this.write(this.socket, replay === event ? line : { ...event, seq });
   }
 
   accept(socket) {
@@ -305,11 +318,15 @@ export class PocketBridge {
     } else reply(false, "unknown_operation");
   }
 
-  permission(request, sharedId = null) {
+  permissionSnapshot(params) {
+    return permissionView(params, this.toolInputSummaries.get(permissionToolCallId(params)));
+  }
+
+  permission(request, sharedId = null, snapshot) {
     const p = request?.params ?? {};
     if (p.sessionId != null && p.sessionId !== this.host.sessionId) return;
     const view = {type:"permission", permissionId:sharedId,
-      ...permissionView(p, this.toolInputSummaries.get(permissionToolCallId(p)))};
+      ...(snapshot ?? this.permissionSnapshot(p))};
     this.pending.set(sharedId, {view});
     // Keep live prompt details out of replay, without changing the card.
     this.emit(view, {type:"permission", permissionId:sharedId});

@@ -141,7 +141,7 @@ test("hello resets a foreign instance and replays only the retained log", (t) =>
   assert.ok(oldest > 1, "history was genuinely truncated");
 
   const [reset] = firstReply(bridge, {
-    op: "hello", version: 2, paneId: PANE_ID, instance: "foreign-instance",
+    op: "hello", version: 3, paneId: PANE_ID, instance: "foreign-instance",
   });
 
   assert.equal(reset.type, "hello");
@@ -155,7 +155,7 @@ test("hello resumes a matching instance from a valid after cursor", (t) => {
   for (let i = 0; i < LOG_EVENTS; i++) bridge.emit({ type: "text", text: `event-${i}` });
 
   const [resumed] = firstReply(bridge, {
-    op: "hello", version: 2, paneId: PANE_ID, instance: bridge.instance, after: bridge.sequence,
+    op: "hello", version: 3, paneId: PANE_ID, instance: bridge.instance, after: bridge.sequence,
   });
 
   assert.equal(resumed.reset, false);
@@ -187,7 +187,7 @@ test("Pocket cancels exactly the active turn and reuses the same ACP connection"
   host.initResult = await host.acp.start();
   host.sessionId = (await host.acp.createSession(dir)).sessionId;
   bridge.accept(socket);
-  socket.emit("data", Buffer.from(JSON.stringify({ op: "hello", version: 2, paneId: PANE_ID }) + "\n"));
+  socket.emit("data", Buffer.from(JSON.stringify({ op: "hello", version: 3, paneId: PANE_ID }) + "\n"));
   assert.equal(socket.replies[0].canCancelTurn, true);
   assert.equal(socket.replies[0].activeTurnSeq, null);
 
@@ -212,4 +212,46 @@ test("Pocket cancels exactly the active turn and reuses the same ACP connection"
   assert.match(socket.replies.findLast((row) => row.type === "text").text, /Still connected/);
   assert.equal(socket.replies.findLast((row) => row.type === "done").reason, "end_turn");
   assert.equal(socket.destroyed, false);
+});
+
+test("a long approval retains its full text live and on reconnect", (t) => {
+  const { bridge } = harness(t);
+  const connect = () => {
+    const socket = fakeSocket();
+    bridge.accept(socket);
+    socket.emit("data", Buffer.from(JSON.stringify({op:"hello",version:3,paneId:PANE_ID})+"\n"));
+    return socket;
+  };
+  const first = connect();
+  const request = permissionRequest();
+  const description = "界😀".repeat(66_000);
+  request.params.description = description;
+  bridge.permission(request,"perm-large");
+  const [header, approval] = first.replies.slice(-2);
+  assert.equal(header.type,"largeRecord");
+  assert.equal(header.bytes,Buffer.byteLength(JSON.stringify(approval)));
+  assert.equal(approval.description,description);
+  const replay = connect().replies;
+  assert.equal(replay[1].type,"largeRecord");
+  assert.equal(replay[2].type,"pendingPermission");
+  assert.equal(replay[2].description,description);
+  assert.equal(replay.at(-1).type,"synced");
+});
+
+test("an approval over the transport ceiling leaves chat and reconnect available", (t) => {
+  const { bridge } = harness(t);
+  const socket = fakeSocket();
+  bridge.accept(socket);
+  const hello = Buffer.from(JSON.stringify({op:"hello",version:3,paneId:PANE_ID})+"\n");
+  socket.emit("data", hello);
+  const request = permissionRequest();
+  request.params.description = "a".repeat(8 * 1024 * 1024);
+  bridge.permission(request,"perm-large");
+  assert.equal(socket.destroyed,false);
+  assert.equal(socket.replies.at(-1).permissionId,"perm-large");
+  assert.deepEqual(socket.replies.at(-1).options,[]);
+  const next = fakeSocket();
+  bridge.accept(next);
+  next.emit("data", hello);
+  assert.equal(next.replies.at(-1).type,"synced");
 });

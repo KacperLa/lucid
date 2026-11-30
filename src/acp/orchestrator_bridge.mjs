@@ -264,6 +264,7 @@ export class PermissionBridgeServer extends EventEmitter {
       }
 
       let settled = false;
+      let notifyClosed;
       const entry = {
         respond: (payload) => {
           if (settled) return;
@@ -291,6 +292,7 @@ export class PermissionBridgeServer extends EventEmitter {
         if (!settled) {
           settled = true;
           this.pending.delete(entry);
+          notifyClosed?.();
         }
       });
 
@@ -311,6 +313,7 @@ export class PermissionBridgeServer extends EventEmitter {
         },
         selectOption: entry.selectOption,
         cancel: entry.cancel,
+        onClosed: (callback) => { notifyClosed = callback; },
       });
     });
 

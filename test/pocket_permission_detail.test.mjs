@@ -17,7 +17,7 @@ function harness(t) {
     Object.assign(socket,{destroyed:false,writableLength:0,write:line=>records.push(JSON.parse(line)),
       destroy(){this.destroyed=true;this.emit("close");}});
     bridge.accept(socket);
-    socket.emit("data",Buffer.from('{"op":"hello","version":2,"paneId":"w1:p2"}\n'));
+    socket.emit("data",Buffer.from('{"op":"hello","version":3,"paneId":"w1:p2"}\n'));
     return records;
   }
   t.after(async()=>{await bridge.close();rmSync(dir,{recursive:true,force:true});});

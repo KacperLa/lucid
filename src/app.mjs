@@ -470,7 +470,7 @@ export class LucidApp {
     const req = this.permissionQueue[0];
     const params = req.params || {};
     const toolCallId = permissionToolCallId(params);
-    const view = permissionView(params, toolCallId ? this.toolMap.get(toolCallId)?.rawInputSummary : "");
+    const view = req.view ?? permissionView(params, toolCallId ? this.toolMap.get(toolCallId)?.rawInputSummary : "");
 
     this.modal = {
       type: "permission",

@@ -1003,7 +1003,7 @@ export function applyOverlayModal(viewportRows, cols, modal, style) {
 
   if (modal.type === "permission") {
     const p = modal.params || {};
-    const title = p.title || p.toolCall?.title || "Permission required";
+    const title = p.title || "Permission required";
     contentLines.push(style.warnBold(truncateAnsi(title, innerWidth, "…")));
     if (p.description) {
       contentLines.push("");

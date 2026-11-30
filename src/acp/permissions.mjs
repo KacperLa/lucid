@@ -69,14 +69,17 @@ export function summarizeRawInput(rawInput) {
 // This is the display model used by both the terminal and Pocket. Decisions
 // still go through the original pending ACP request and its option IDs.
 export function permissionView(params = {}, toolInputSummary = "") {
+  const rawInput = params.toolCall?.rawInput;
+  const explicit = rawInput && typeof rawInput === "object" &&
+    !Array.isArray(rawInput) && Object.keys(rawInput).length === 0 ? "" : summarizeRawInput(rawInput);
   return {
-    title: sanitizeUntrustedText(params.title || params.toolCall?.title || "Permission required"),
+    title: sanitizeUntrustedText(params.title) || sanitizeUntrustedText(params.toolCall?.title) || "Permission required",
     description: sanitizeUntrustedText(params.description),
-    detail: sanitizeUntrustedText(toolInputSummary || summarizeRawInput(params.toolCall?.rawInput)),
+    detail: explicit || sanitizeUntrustedText(toolInputSummary),
     options: (Array.isArray(params.options) ? params.options : []).map(opt => ({
       id: opt?.optionId,
-      name: sanitizeUntrustedText(opt?.name || opt?.optionId),
-      kind: opt?.kind,
+      name: sanitizeUntrustedText(opt?.name) || sanitizeUntrustedText(opt?.optionId) || "Option",
+      kind: opt?.kind == null ? opt?.kind : sanitizeUntrustedText(opt.kind),
     })),
     cancelLabel: "Cancel",
   };
