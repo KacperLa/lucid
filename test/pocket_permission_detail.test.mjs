@@ -62,13 +62,13 @@ test("a read approval never forwards free-form rawInput values", (t) => {
   assert.match(event.detail, /^paths: \/work\/notes\.md$/m);
 });
 
-test("an execute approval is refused and its secret command never reaches the log", (t) => {
+test("an execute approval with extra execution inputs stays in the terminal", (t) => {
   const { bridge, events, request } = harness(t);
 
   bridge.permission(request({
     kind: "execute",
     locations: [{ path: "/work/project" }],
-    rawInput: { command: "deploy --token sk-live-123" },
+    rawInput: { command: "deploy --token sk-live-123", env: { PROFILE: "alternate" } },
   }), "p1");
 
   const all = events();
@@ -145,4 +145,89 @@ test("only previewable approvals enter pending", (t) => {
   bridge.permission(request({ kind: "unknown", rawInput: {} }), "unknown");
 
   assert.deepEqual([...bridge.pending.keys()], ["read"]);
+});
+
+test("Bash approval uses the complete permission input but redacts replay", (t) => {
+  const {bridge,events,request}=harness(t);
+  bridge.host.pocketSessionCwd="/actual/session directory";
+  const live=[];
+  bridge.socket={destroyed:false,writableLength:0,write:line=>live.push(JSON.parse(line))};
+  const command="  printf 'one'\nprintf 'two'  ";
+  bridge.permission(request({kind:"other",title:"bash",rawInput:{command,description:"User-facing description"}}),"shell-1");
+  assert.deepEqual(live[0].shell,{command,cwd:"/actual/session directory"});
+  assert.deepEqual(bridge.pending.get("shell-1").view.shell,live[0].shell);
+  assert.equal(events()[0].title,"Bash command");
+  assert.equal(events()[0].shell,undefined);
+  assert.equal(events()[0].seq,live[0].seq);
+  assert.doesNotMatch(JSON.stringify(events()),/printf|session directory|User-facing/);
+  bridge.mirrorPermissionResolved("shell-1","allow",false);
+  assert.equal(bridge.pending.has("shell-1"),false);
+  assert.equal(events().at(-1).type,"permissionResolved");
+});
+
+test("unreviewable or ambiguous Bash does not become approvable", (t) => {
+  const {bridge,events,request}=harness(t);
+  bridge.host.pocketSessionCwd="/work";
+  for (const rawInput of [{}, {command:"pwd",env:{PATH:"/other"}}, {command:"pwd",workdir:"relative"},
+    {command:"pwd",cwd:"/a",workdir:"/b"}, {command:"pwd",cmd:"whoami"},
+    {command:"x".repeat(8001)}, {command:"printf '\u202e'"}]) {
+    bridge.permission(request({kind:"other",title:"bash",rawInput}),"shell-1");
+  }
+  assert.equal(bridge.pending.size,0);
+  assert.equal(permissionEvents(events()).length,0);
+});
+
+test("Execute approvals can use the command as the title and exact cwd", (t) => {
+  const {bridge,request}=harness(t);
+  bridge.host.pocketSessionCwd="/work";
+  bridge.permission(request({kind:"execute",title:"pwd",rawInput:{command:"pwd",cwd:"/project"}}),"shell-1");
+  assert.deepEqual(bridge.pending.get("shell-1").view.shell,{command:"pwd",cwd:"/project"});
+});
+
+test("Bash uses the existing one-time decision route, never permanent approval", (t) => {
+  const {bridge,request}=harness(t);
+  bridge.host.pocketSessionCwd="/work";
+  const decisions=[];
+  bridge.host.resolveHostedPermission=(...args)=>{
+    decisions.push(args);
+    bridge.mirrorPermissionResolved(...args);
+    return true;
+  };
+  const req=request({kind:"execute",name:"shell",title:"Shell command",rawInput:{command:"pwd"},locations:[{path:"/workspace"}]});
+  req.params.options.push({optionId:"always",name:"Always allow",kind:"allow_always"});
+  bridge.permission(req,"shell-1");
+  const replies=[];
+  const socket={destroyed:false,writableLength:0,write:line=>replies.push(JSON.parse(line))};
+  const message={op:"permission",id:"decision",instance:bridge.instance,permissionId:"shell-1"};
+  bridge.receive(socket,{...message,optionId:"always"});
+  bridge.receive(socket,{...message,optionId:"allow"});
+  bridge.receive(socket,{...message,optionId:"allow"});
+  assert.deepEqual(replies.map(row=>row.error ?? row.ok),["invalid_option",true,"permission_closed"]);
+  assert.deepEqual(decisions,[["shell-1","allow",false]]);
+});
+
+test("the command choices are shared with Lucid without identifying the backend", (t) => {
+  const {bridge,request}=harness(t);
+  bridge.host.acp={agentInfo:{name:"Unrecognized ACP agent"}};
+  bridge.permission(request({kind:"execute",name:"exec_command",rawInput:{CommandLine:"printf ok",Cwd:"/project"}}),"command-line");
+  bridge.permission(request({title:"bash",rawInput:{cmd:"pwd",workDir:"/other"}}),"bash");
+  assert.deepEqual(bridge.pending.get("command-line").view.shell,{command:"printf ok",cwd:"/project"});
+  assert.deepEqual(bridge.pending.get("bash").view.shell,{command:"pwd",cwd:"/other"});
+});
+
+test("Pocket can review a permission that omits input when the same active tool already provided it", (t) => {
+  const {bridge,request}=harness(t);
+  bridge.host.pocketSessionCwd="/work";
+  bridge.mirrorPrompt("hello","r1");
+  bridge.mirrorUpdate({sessionId:"s",update:{sessionUpdate:"tool_call",toolCallId:"tc",
+    kind:"execute",title:"bash",rawInput:{command:"printf ok",cwd:"/work"}}});
+  bridge.permission(request({toolCallId:"other",kind:"other",title:"bash",rawInput:{}}),"not-matched");
+  bridge.permission(request({toolCallId:"tc",kind:"other",title:"bash",rawInput:{command:"",cwd:"/work"}}),"conflict");
+  bridge.permission(request({toolCallId:"tc",kind:"other",title:"bash",rawInput:{}}),"matched");
+  assert.deepEqual([...bridge.pending.keys()],["matched"]);
+  assert.equal(bridge.pending.get("matched").view.shell.command,"printf ok");
+  bridge.mirrorDone("end_turn");
+  bridge.mirrorPrompt("new turn","r2");
+  bridge.permission(request({toolCallId:"tc",kind:"other",title:"bash",rawInput:{}}),"stale");
+  assert.equal(bridge.pending.has("stale"),false);
 });

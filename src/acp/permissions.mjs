@@ -1,3 +1,14 @@
+// The terminal and Pocket use the same shell-command fields.
+export const PERMISSION_COMMAND_FIELDS = ["CommandLine", "command", "cmd"];
+
+export function permissionCommand(input) {
+  if (!input || typeof input !== "object") return null;
+  for (const key of PERMISSION_COMMAND_FIELDS) {
+    if (typeof input[key] === "string") return input[key];
+  }
+  return null;
+}
+
 const NEGATIVE_OPTION_RE = /\b(?:don'?t|not|dis|reject|deny|cancel|refuse|never)\b/i;
 const POSITIVE_OPTION_RE = /\b(?:allow|approve|yes|permit)\b/i;
 

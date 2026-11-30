@@ -28,6 +28,6 @@ Running Lucid on macOS uses a file lock. If the host exits abruptly, the lock ca
 
 For diagnostics, `lucid pocket list --root <dir>` inspects a registry other than the account's default.
 
-Both views share prompts, replies, progress, and one-time permissions. An approval decided in one view is closed in both. Approvals whose details cannot be summarized safely (edits, commands, fetches, and similar actions) are shown only in the Lucid terminal, with a notice in Pocket pointing there. Direct, resumed, and permission-bypass sessions do not register.
+Both views share prompts, replies, progress, and one-time permissions. An approval decided in one view is closed in both. Shell approvals from any ACP backend can be decided in Pocket when the permission includes a full reviewable command and working directory. Pocket only offers one-time decisions; the command and directory are not retained in the approval replay journal. Approvals without enough reviewable detail (including unsupported commands, edits, fetches, and similar actions) are shown only in the Lucid terminal, with a notice in Pocket pointing there. Direct, resumed, and permission-bypass sessions do not register.
 
 When a turn is running, **Stop** in Pocket requests cancellation of that turn only. It keeps the conversation and SSH connection open. Pocket shows a stopped turn only when Lucid reports cancellation; already completed work is not undone.

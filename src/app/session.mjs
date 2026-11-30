@@ -1,4 +1,5 @@
 import path from "node:path";
+import { permissionCommand } from "../acp/permissions.mjs";
 import { readSessionTranscriptPreview } from "../acp/agy_state.mjs";
 import { findLiveBgSession, listLiveBgSessions, terminatePid } from "../acp/bg_registry.mjs";
 import { AcpClient, fetchAgyQuota, hotSwapAcpClient } from "../acp/client.mjs";
@@ -16,8 +17,8 @@ export function summarizeRawInput(rawInput) {
   if (!rawInput) return "";
   if (typeof rawInput === "string") return sanitizeUntrustedText(rawInput).slice(0, 300);
   if (typeof rawInput === "object") {
-    if (typeof rawInput.CommandLine === "string") return sanitizeUntrustedText(`$ ${rawInput.CommandLine}`);
-    if (typeof rawInput.command === "string") return sanitizeUntrustedText(`$ ${rawInput.command}`);
+    const command = permissionCommand(rawInput);
+    if (command !== null) return sanitizeUntrustedText(`$ ${command}`);
     if (typeof rawInput.Path === "string") return sanitizeUntrustedText(rawInput.Path);
     if (typeof rawInput.path === "string") return sanitizeUntrustedText(rawInput.path);
     try {
