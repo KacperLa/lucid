@@ -522,7 +522,7 @@ export class OrchestratorStreamClient extends EventEmitter {
     }
   }
 
-  async sendPrompt(sessionId, blocks) {
+  async sendPrompt(sessionId, blocks, signal) {
     if (sessionId && sessionId !== this.sessionId) {
       this.configure({ sessionId });
     }
@@ -532,6 +532,7 @@ export class OrchestratorStreamClient extends EventEmitter {
     }
 
     await this.ensureProcess();
+    if (signal?.aborted) return { stopReason: "cancelled" };
     if (!this.child || !this.child.stdin || this.child.stdin.destroyed) {
       throw new Error("Orchestrator stream process is not ready");
     }

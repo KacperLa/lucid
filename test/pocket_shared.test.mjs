@@ -212,6 +212,32 @@ test("Pocket discovers multiple sockets and shares prompts and permissions",{
   assert.equal((await fromPocket)[0].text,"Pocket prompt");
   assert.match((await second.take(x=>x.type==="text")).text,/turn 2: Pocket prompt/);
   await done2;
+  await second.take(x=>x.type==="done");
+
+  // A turn started from either surface uses the same ACP session and can
+  // be stopped from Pocket, including after reconnecting to an active turn.
+  const cancelled=once(tui,"promptDone");
+  await tui.sendPrompt(session,[{type:"text",text:"Wait for stop"}],{text:"Wait for stop"});
+  const running=await second.take(x=>x.type==="user");
+  second.close();
+  const third=await phone(running.seq,instance);
+  t.after(()=>third.close());
+  assert.equal(third.hello.canCancelTurn,true);
+  assert.equal(third.hello.activeTurnSeq,running.seq);
+
+  third.send({op:"cancelTurn",id:"stale-stop",instance,turnSeq:running.seq-1});
+  assert.equal((await third.take(x=>x.type==="ack")).error,"turn_not_active");
+  third.send({op:"cancelTurn",id:"stop",instance,turnSeq:running.seq});
+  assert.equal((await third.take(x=>x.type==="ack")).ok,true);
+  assert.equal((await third.take(x=>x.type==="done")).reason,"cancelled");
+  assert.equal((await cancelled)[0].stopReason,"cancelled");
+
+  third.send({op:"cancelTurn",id:"idle-stop",instance,turnSeq:running.seq});
+  assert.equal((await third.take(x=>x.type==="ack")).error,"turn_not_active");
+  third.send({op:"prompt",id:"after-stop",instance,text:"Still here"});
+  assert.equal((await third.take(x=>x.type==="ack")).ok,true);
+  assert.match((await third.take(x=>x.type==="text")).text,/Still here/);
+  assert.equal((await third.take(x=>x.type==="done")).reason,"end_turn");
   await host.closePocket();
   assert.equal(existsSync(pocketSocket),false);
   assert.deepEqual((await list()).sessions,[]);

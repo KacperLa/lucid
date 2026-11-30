@@ -23,9 +23,11 @@ Running Lucid on macOS uses a file lock. If the host exits abruptly, the lock ca
 ## Trust model
 
 - The only access control is the filesystem: the 0700 registry and 0600 sockets restrict access to the Lucid/Pocket Unix account. Lucid refuses to register if that directory is not private and owned by the account.
-- Any process running as that account can discover the sockets, read `describe` metadata (`label`, `paneId`, `herdrSession`), prompt the agent, and approve permissions. `paneId` and `herdrSession` identify a session; they are hashed into the advertised filename and also returned by `describe`; they are not credentials.
+- Any process running as that account can discover the sockets, read `describe` metadata (`label`, `paneId`, `herdrSession`), prompt the agent, cancel its active turn, and approve permissions. `paneId` and `herdrSession` identify a session; they are hashed into the advertised filename and also returned by `describe`; they are not credentials.
 - There is no token or cryptographic authentication. A secret stored in the same 0700 directory would be readable by the same account, so it would not add a boundary. Treat the account as the security boundary: anything that can run as it can drive the chat and click approvals.
 
 For diagnostics, `lucid pocket list --root <dir>` inspects a registry other than the account's default.
 
 Both views share prompts, replies, progress, and one-time permissions. An approval decided in one view is closed in both. Approvals whose details cannot be summarized safely (edits, commands, fetches, and similar actions) are shown only in the Lucid terminal, with a notice in Pocket pointing there. Direct, resumed, and permission-bypass sessions do not register.
+
+When a turn is running, **Stop** in Pocket requests cancellation of that turn only. It keeps the conversation and SSH connection open. Pocket shows a stopped turn only when Lucid reports cancellation; already completed work is not undone.

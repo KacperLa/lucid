@@ -216,10 +216,14 @@ export class PocketBridge {
   }
 
   mirrorPrompt(text, requestId) {
+    this.activeTurnSeq = this.sequence + 1;
     this.emit({ type:"user", id:requestId, text:clamp(text,PROMPT_CHARS) });
   }
 
-  mirrorDone(reason) { this.emit({type:"done",reason:clamp(reason,90) || "end_turn"}); }
+  mirrorDone(reason) {
+    this.activeTurnSeq = null;
+    this.emit({type:"done",reason:clamp(reason,90) || "end_turn"});
+  }
 
   write(socket, value) {
     if (!socket || socket.destroyed) return false;
@@ -291,7 +295,8 @@ export class PocketBridge {
           const after = same ? msg.after : oldest - 1;
           this.write(socket, { type: "hello", version: 1, paneId:this.sessionMetadata.paneId,
             herdrSession:this.sessionMetadata.herdrSession ?? "default", instance: this.instance, reset: !same,
-            truncated: !same && oldest > 1, after, busy: this.busy, pending: [...this.pending.values()].map((p) => p.view) });
+            truncated: !same && oldest > 1, after, busy: this.busy, canCancelTurn: true, activeTurnSeq: this.activeTurnSeq ?? null,
+            pending: [...this.pending.values()].map((p) => p.view) });
           for (const e of this.log) if (e.seq > after && !this.write(socket, e.line)) return;
           this.write(socket, {type: "synced", seq: this.sequence});
         } else if (this.socket === socket) {
@@ -316,6 +321,12 @@ export class PocketBridge {
       this.requests.set(id, hash);
       reply(true);
       this.host.runHostedPrompt(this.host.sessionId,[{type:"text",text:msg.text}],{text:msg.text,pocketRequestId:id});
+    } else if (msg.op === "cancelTurn") {
+      if (!this.busy || !Number.isSafeInteger(msg.turnSeq) || msg.turnSeq !== this.activeTurnSeq) {
+        return reply(false, "turn_not_active");
+      }
+      const ok = this.host.cancelPocketTurn();
+      return reply(ok, ok ? undefined : "session_unavailable");
     } else if (msg.op === "permission") {
       const entry = this.pending.get(msg.permissionId);
       if (!entry) return reply(false, "permission_closed");

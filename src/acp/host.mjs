@@ -81,6 +81,7 @@ export class SessionHost {
     this.usage = null;
     this.busy = false;
     this.activePromptCount = 0;
+    this.pocketTurn = null;
     this.turnStartedAt = 0;
     this.everSentPrompt = false;
     this.backgrounded = this.startBackgrounded;
@@ -365,6 +366,10 @@ export class SessionHost {
   }
 
   handleBackendPermissionRequest(req) {
+    if (this.pocketTurn?.controller.signal.aborted && req.params?.sessionId === this.sessionId) {
+      req.cancel();
+      return;
+    }
     if (this.bypassPermissions && autoApprovePermission(req)) {
       return;
     }
@@ -798,7 +803,9 @@ export class SessionHost {
           );
           return;
         case "cancelTurn":
-          if (this.orchestratorConfig && this.orchestratorStream) {
+          if (this.pocket && msg.sessionId === this.sessionId) {
+            this.cancelPocketTurn();
+          } else if (this.orchestratorConfig && this.orchestratorStream) {
             this.orchestratorStream.cancelTurn();
           } else {
             this.acp.cancelTurn(msg.sessionId);
@@ -881,7 +888,19 @@ export class SessionHost {
     }
   }
 
+  cancelPocketTurn() {
+    const turn = this.pocketTurn;
+    if (!turn || this.shuttingDown) return false;
+    if (turn.controller.signal.aborted) return true;
+    turn.controller.abort();
+    turn.cancelBackend?.();
+    for (const id of this.pendingPermissions.keys()) this.resolveHostedPermission(id, undefined, true);
+    return true;
+  }
+
   async runHostedPrompt(sessionId, blocks, meta) {
+    const turn = this.pocket ? { controller: new AbortController(), cancelBackend: null } : null;
+    if (turn) this.pocketTurn = turn;
     this.everSentPrompt = true;
     this.updatedAt = Date.now();
     if (meta?.text) {
@@ -913,6 +932,10 @@ export class SessionHost {
       if (this.bypassSwapPromise) {
         await this.bypassSwapPromise.catch(() => {});
       }
+      if (turn?.controller.signal.aborted) {
+        stopReason = "cancelled";
+        return;
+      }
       let result;
       if (this.orchestratorConfig) {
         const stream = this.ensureOrchestratorStream();
@@ -922,14 +945,20 @@ export class SessionHost {
           modeId: this.modeId || "auto",
           bypassPermissions: this.bypassPermissions,
         });
-        result = await stream.sendPrompt(sessionId, blocks);
+        if (turn) turn.cancelBackend = () => {
+          if (stream.activeTurn) stream.cancelTurn();
+        };
+        result = await stream.sendPrompt(sessionId, blocks, turn?.controller.signal);
       } else {
-        result = await this.acp.sendPrompt(sessionId, blocks);
+        const acp = this.acp;
+        if (turn) turn.cancelBackend = () => acp.cancelTurn(sessionId);
+        result = await acp.sendPrompt(sessionId, blocks);
       }
       stopReason = result?.stopReason || "end_turn";
     } catch (err) {
       errorMessage = err?.message || String(err);
     } finally {
+      if (this.pocketTurn === turn) this.pocketTurn = null;
       this.activePromptCount = Math.max(0, this.activePromptCount - 1);
       if (this.activePromptCount === 0) {
         this.busy = false;

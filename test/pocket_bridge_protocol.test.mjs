@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { SessionHost } from "../src/acp/host.mjs";
 import { PocketBridge } from "../src/acp/pocket_bridge.mjs";
 
 const PANE_ID = "w1:p2";
@@ -168,4 +170,54 @@ test("hello resumes a matching instance from a valid after cursor", (t) => {
   assert.equal(resumed.truncated, false);
   assert.equal(resumed.after, bridge.sequence);
   assert.equal(resumed.busy, false);
+});
+
+test("Pocket cancels exactly the active turn and reuses the same ACP connection", { timeout: 5000 }, async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "lucid-pocket-stop-"));
+  const fixture = fileURLToPath(new URL("./fixtures/pocket_agent.mjs", import.meta.url));
+  const host = new SessionHost({
+    hostId: "stop-test", bgDir: dir, cwd: dir, socketPath: path.join(dir, "host.sock"),
+    launchSpec: { name: "Mock ACP", command: process.execPath, args: [fixture] },
+  });
+  const bridge = new PocketBridge(host, path.join(dir, "pocket.sock"));
+  host.pocket = bridge;
+  bridge.sessionMetadata = { version: 1, paneId: PANE_ID, label: "Mock ACP" };
+  const socket = fakeSocket();
+  t.after(async () => {
+    clearTimeout(host.idleTimer);
+    clearTimeout(host.metaDirtyTimer);
+    host.shuttingDown = true;
+    await bridge.close();
+    await host.acp.stop(host.sessionId);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  host.bindAcpEvents(host.acp);
+  host.initResult = await host.acp.start();
+  host.sessionId = (await host.acp.createSession(dir)).sessionId;
+  bridge.accept(socket);
+  socket.emit("data", Buffer.from(JSON.stringify({ op: "hello", version: 1, paneId: PANE_ID }) + "\n"));
+  assert.equal(socket.replies[0].canCancelTurn, true);
+  assert.equal(socket.replies[0].activeTurnSeq, null);
+
+  const text = "Wait for stop";
+  const turn = host.runHostedPrompt(host.sessionId, [{ type: "text", text }], { text });
+  const turnSeq = bridge.activeTurnSeq;
+  assert.equal(socket.replies.find((row) => row.type === "user").seq, turnSeq);
+  const request = (id, seq, instance = bridge.instance) => {
+    socket.emit("data", Buffer.from(JSON.stringify({ op: "cancelTurn", id, instance, turnSeq: seq }) + "\n"));
+    return socket.replies.find((row) => row.id === id);
+  };
+  assert.equal(request("wrong-session", turnSeq, "wrong").error, "wrong_session");
+  assert.equal(request("stale", turnSeq - 1).error, "turn_not_active");
+  assert.equal(request("stop", turnSeq).ok, true);
+  assert.equal(request("duplicate", turnSeq).ok, true);
+  await turn;
+  assert.equal(socket.replies.find((row) => row.type === "done").reason, "cancelled");
+  assert.equal(request("idle", turnSeq).error, "turn_not_active");
+
+  const next = "Still connected";
+  await host.runHostedPrompt(host.sessionId, [{ type: "text", text: next }], { text: next });
+  assert.match(socket.replies.findLast((row) => row.type === "text").text, /Still connected/);
+  assert.equal(socket.replies.findLast((row) => row.type === "done").reason, "end_turn");
+  assert.equal(socket.destroyed, false);
 });
