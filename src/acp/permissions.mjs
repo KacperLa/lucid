@@ -1,7 +1,8 @@
-// The terminal and Pocket use the same shell-command fields.
-export const PERMISSION_COMMAND_FIELDS = ["CommandLine", "command", "cmd"];
+import { sanitizeUntrustedText } from "../term/unicode.mjs";
 
-export function permissionCommand(input) {
+const PERMISSION_COMMAND_FIELDS = ["CommandLine", "command", "cmd"];
+
+function permissionCommand(input) {
   if (!input || typeof input !== "object") return null;
   for (const key of PERMISSION_COMMAND_FIELDS) {
     if (typeof input[key] === "string") return input[key];
@@ -46,4 +47,41 @@ export function autoApprovePermission(req) {
   if (!allowOption) return false;
   req.selectOption(allowOption.optionId);
   return true;
+}
+
+export function summarizeRawInput(rawInput) {
+  if (!rawInput) return "";
+  if (typeof rawInput === "string") return sanitizeUntrustedText(rawInput).slice(0, 300);
+  if (typeof rawInput === "object") {
+    const command = permissionCommand(rawInput);
+    if (command !== null) return sanitizeUntrustedText(`$ ${command}`);
+    if (typeof rawInput.Path === "string") return sanitizeUntrustedText(rawInput.Path);
+    if (typeof rawInput.path === "string") return sanitizeUntrustedText(rawInput.path);
+    try {
+      return sanitizeUntrustedText(JSON.stringify(rawInput)).slice(0, 300);
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+// This is the display model used by both the terminal and Pocket. Decisions
+// still go through the original pending ACP request and its option IDs.
+export function permissionView(params = {}, toolInputSummary = "") {
+  return {
+    title: sanitizeUntrustedText(params.title || params.toolCall?.title || "Permission required"),
+    description: sanitizeUntrustedText(params.description),
+    detail: sanitizeUntrustedText(toolInputSummary || summarizeRawInput(params.toolCall?.rawInput)),
+    options: (Array.isArray(params.options) ? params.options : []).map(opt => ({
+      id: opt?.optionId,
+      name: sanitizeUntrustedText(opt?.name || opt?.optionId),
+      kind: opt?.kind,
+    })),
+    cancelLabel: "Cancel",
+  };
+}
+
+export function permissionToolCallId(params) {
+  return params?.toolCall?.toolCallId || params?.subject?.toolCall?.toolCallId;
 }

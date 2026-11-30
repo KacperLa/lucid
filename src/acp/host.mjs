@@ -90,7 +90,6 @@ export class SessionHost {
     this.lastSummary = this.initialPrompt ? this.initialPrompt.split(/\r?\n/)[0].slice(0, 80) : "";
 
     this.pocketOptions = spec.pocket || null;
-    this.pocketSessionCwd = null;
     this.pocket = null;
     this.pocketError = "";
     this.pocketOpenPromise = null;
@@ -307,7 +306,6 @@ export class SessionHost {
 
     if (this.initialPrompt) {
       const created = await this.acp.createSession(this.cwd, this.addDirs);
-      this.pocketSessionCwd = this.cwd;
       this.sessionId = created.sessionId;
       await this.publishPocketSession();
       this.captureSessionMeta(created);
@@ -745,10 +743,7 @@ export class SessionHost {
           this.everSentPrompt = false;
           this.openingSession=true;
           let created;
-          const cwd = msg.cwd || this.cwd;
-          try {created=await this.acp.createSession(cwd, msg.additionalDirectories || []);
-            this.pocketSessionCwd = cwd;
-          }
+          try {created=await this.acp.createSession(msg.cwd || this.cwd, msg.additionalDirectories || []);}
           finally {this.openingSession=false;}
           this.sessionId = created.sessionId;
           await this.publishPocketSession();

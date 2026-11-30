@@ -69,33 +69,25 @@ function permissionRequest(options = ALL_OPTION_KINDS) {
     toolCall: { title: "Run command", kind: "read", locations: [{ path: "/work/app.mjs" }] } } };
 }
 
-test("permissions expose only once options and keep id, name and kind", (t) => {
+test("permissions preserve all Lucid options and keep the replay record private", (t) => {
   const { bridge } = harness(t);
-
   bridge.permission(permissionRequest(), "perm-1");
-
-  assert.deepEqual(bridge.pending.get("perm-1").view.options, [
-    { id: "once-allow", name: "Allow once", kind: "allow_once" },
-    { id: "once-reject", name: "Reject once", kind: "reject_once" },
-  ]);
-  assert.deepEqual(lastEvent(bridge).options, bridge.pending.get("perm-1").view.options);
+  assert.deepEqual(bridge.pending.get("perm-1").view.options,
+    ALL_OPTION_KINDS.map(({optionId, name, kind}) => ({id:optionId, name, kind})));
+  assert.deepEqual(lastEvent(bridge), {type:"permission", permissionId:"perm-1", seq:1});
 });
 
-test("a filtered-out option is rejected as invalid_option without resolving", (t) => {
+test("Pocket forwards a Lucid option unchanged but rejects an ID not offered", (t) => {
   const { bridge, resolved } = harness(t);
   bridge.permission(permissionRequest(), "perm-1");
   const socket = fakeSocket();
   const instance = bridge.instance;
-
-  bridge.receive(socket, { op: "permission", id: "bad", instance, permissionId: "perm-1", optionId: "always-allow" });
-
-  assert.deepEqual(socket.replies, [{ type: "ack", id: "bad", ok: false, error: "invalid_option" }]);
+  bridge.receive(socket, {op:"permission", id:"bad", instance, permissionId:"perm-1", optionId:"not-offered"});
+  assert.deepEqual(socket.replies[0], {type:"ack", id:"bad", ok:false, error:"invalid_option"});
   assert.deepEqual(resolved, []);
-
-  bridge.receive(socket, { op: "permission", id: "good", instance, permissionId: "perm-1", optionId: "once-allow" });
-
-  assert.deepEqual(socket.replies[1], { type: "ack", id: "good", ok: true });
-  assert.deepEqual(resolved, [{ permissionId: "perm-1", optionId: "once-allow", cancelled: false }]);
+  bridge.receive(socket, {op:"permission", id:"good", instance, permissionId:"perm-1", optionId:"always-allow"});
+  assert.deepEqual(socket.replies[1], {type:"ack", id:"good", ok:true});
+  assert.deepEqual(resolved, [{permissionId:"perm-1", optionId:"always-allow", cancelled:false}]);
 });
 
 test("agent images map to image events only for supported base64 mime types", (t) => {
@@ -149,7 +141,7 @@ test("hello resets a foreign instance and replays only the retained log", (t) =>
   assert.ok(oldest > 1, "history was genuinely truncated");
 
   const [reset] = firstReply(bridge, {
-    op: "hello", version: 1, paneId: PANE_ID, instance: "foreign-instance",
+    op: "hello", version: 2, paneId: PANE_ID, instance: "foreign-instance",
   });
 
   assert.equal(reset.type, "hello");
@@ -163,7 +155,7 @@ test("hello resumes a matching instance from a valid after cursor", (t) => {
   for (let i = 0; i < LOG_EVENTS; i++) bridge.emit({ type: "text", text: `event-${i}` });
 
   const [resumed] = firstReply(bridge, {
-    op: "hello", version: 1, paneId: PANE_ID, instance: bridge.instance, after: bridge.sequence,
+    op: "hello", version: 2, paneId: PANE_ID, instance: bridge.instance, after: bridge.sequence,
   });
 
   assert.equal(resumed.reset, false);
@@ -195,7 +187,7 @@ test("Pocket cancels exactly the active turn and reuses the same ACP connection"
   host.initResult = await host.acp.start();
   host.sessionId = (await host.acp.createSession(dir)).sessionId;
   bridge.accept(socket);
-  socket.emit("data", Buffer.from(JSON.stringify({ op: "hello", version: 1, paneId: PANE_ID }) + "\n"));
+  socket.emit("data", Buffer.from(JSON.stringify({ op: "hello", version: 2, paneId: PANE_ID }) + "\n"));
   assert.equal(socket.replies[0].canCancelTurn, true);
   assert.equal(socket.replies[0].activeTurnSeq, null);
 

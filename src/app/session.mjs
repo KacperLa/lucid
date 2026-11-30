@@ -1,5 +1,5 @@
 import path from "node:path";
-import { permissionCommand } from "../acp/permissions.mjs";
+import { summarizeRawInput } from "../acp/permissions.mjs";
 import { readSessionTranscriptPreview } from "../acp/agy_state.mjs";
 import { findLiveBgSession, listLiveBgSessions, terminatePid } from "../acp/bg_registry.mjs";
 import { AcpClient, fetchAgyQuota, hotSwapAcpClient } from "../acp/client.mjs";
@@ -12,23 +12,6 @@ import { extractCleanOutputPreview, parseExitCode } from "../ui/tool_format.mjs"
 
 const MAX_TOOL_OUTPUT = 64 * 1024;
 const NATIVE_BYPASS_DEBOUNCE_MS = 700;
-
-export function summarizeRawInput(rawInput) {
-  if (!rawInput) return "";
-  if (typeof rawInput === "string") return sanitizeUntrustedText(rawInput).slice(0, 300);
-  if (typeof rawInput === "object") {
-    const command = permissionCommand(rawInput);
-    if (command !== null) return sanitizeUntrustedText(`$ ${command}`);
-    if (typeof rawInput.Path === "string") return sanitizeUntrustedText(rawInput.Path);
-    if (typeof rawInput.path === "string") return sanitizeUntrustedText(rawInput.path);
-    try {
-      return sanitizeUntrustedText(JSON.stringify(rawInput)).slice(0, 300);
-    } catch {
-      return "";
-    }
-  }
-  return "";
-}
 
 export function drainCancelledPermissions(queue) {
   for (const req of queue) {

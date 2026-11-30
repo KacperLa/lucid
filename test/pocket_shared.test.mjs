@@ -161,7 +161,7 @@ test("Pocket discovers multiple sockets and shares prompts and permissions",{
     await once(socket,"connect");
     const lines=readline.createInterface({input:socket})[Symbol.asyncIterator]();
     const send=msg=>socket.write(JSON.stringify(msg)+"\n");
-    send({op:"hello",version:1,paneId:"w1:p2",herdrSession:"default",instance,after});
+    send({op:"hello",version:2,paneId:"w1:p2",herdrSession:"default",instance,after});
     const take=async pred=>{
       for(let i=0;i<1000;i++){
         const line=await lines.next();
@@ -172,8 +172,12 @@ test("Pocket discovers multiple sockets and shares prompts and permissions",{
       assert.fail("Pocket event was not observed within 1000 lines");
     };
     const hello=await take(x=>x.type==="hello");
-    await take(x=>x.type==="synced");
-    return {close:()=>socket.end(),send,take,hello};
+    const pending=[];
+    await take(x=>{
+      if(x.type==="pendingPermission") pending.push(x);
+      return x.type==="synced";
+    });
+    return {close:()=>socket.end(),send,take,hello,pending};
   }
   const first=await phone();
   t.after(()=>first.close());
@@ -195,7 +199,7 @@ test("Pocket discovers multiple sockets and shares prompts and permissions",{
   first.close();
   const second=await phone(approval.seq,instance);
   t.after(()=>second.close());
-  assert.equal(second.hello.pending[0].permissionId,approval.permissionId);
+  assert.equal(second.pending[0].permissionId,approval.permissionId);
   const resolved=once(tui,"permissionResolved");
   const done=once(tui,"promptDone");
   second.send({op:"permission",id:"approve",permissionId:approval.permissionId,optionId:"yes",instance});
@@ -294,8 +298,8 @@ test("an indexed bridge refuses the same pane ID under a different Herdr session
     } finally {socket.destroy();}
   }
   assert.equal(firstReply({op:"describe",version:1}).herdrSession,"work");
-  assert.equal(firstReply({op:"hello",version:1,paneId:"w1:p2",herdrSession:"default"}).error,"authentication_failed");
-  const hello=firstReply({op:"hello",version:1,paneId:"w1:p2",herdrSession:"work"});
+  assert.equal(firstReply({op:"hello",version:2,paneId:"w1:p2",herdrSession:"default"}).error,"authentication_failed");
+  const hello=firstReply({op:"hello",version:2,paneId:"w1:p2",herdrSession:"work"});
   assert.equal(hello.type,"hello");
   assert.equal(hello.paneId,"w1:p2");
   assert.equal(hello.herdrSession,"work");

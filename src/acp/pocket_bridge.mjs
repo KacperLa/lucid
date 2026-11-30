@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import net from "node:net";
 import fs from "node:fs";
-import { PERMISSION_COMMAND_FIELDS, permissionCommand } from "./permissions.mjs";
+import { permissionToolCallId, permissionView, summarizeRawInput } from "./permissions.mjs";
 import { privatePocketSocketPath } from "./pocket_socket.mjs";
 import { acquirePocketLock, releasePocketLock } from "./pocket_lock.mjs";
 
@@ -13,100 +13,10 @@ const MAX_LINE_BYTES = PROMPT_CHARS * 6 * 2;
 const MAX_LOG_BYTES = 6 * 1024 * 1024;
 const MAX_LOG_EVENTS = 1200;
 const MAX_REQUESTS = 4096;
-export const MAX_PENDING_PERMISSIONS = 8;
-const PERMISSION_UNAVAILABLE_TOOL = "pocket-permission";
-const PERMISSION_UNAVAILABLE_TITLE = "Approval needs the Lucid terminal";
-const DETAIL_CHARS = 1000;
-const DETAIL_PATHS = 4;
-const DETAIL_PATH_CHARS = 200;
-// Read approvals expose paths only; Bash uses its own narrowly scoped parser.
-const DETAIL_PATH_KEYS = ["path", "file_path", "filePath", "filename", "file", "directory", "dir", "cwd"];
-const PREVIEW_KINDS = new Set(["read", "think"]);
 const clamp = (s, n) => typeof s === "string" ? s.slice(0, n) : "";
 const json = (value) => JSON.stringify(value) + "\n";
 
-function previewPaths(toolCall) {
-  const candidates = [];
-  if (Array.isArray(toolCall?.locations)) {
-    for (const location of toolCall.locations) candidates.push(location?.path);
-  }
-  const raw = toolCall?.rawInput;
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    for (const key of DETAIL_PATH_KEYS) candidates.push(raw[key]);
-  }
-  const paths = [];
-  for (const candidate of candidates) {
-    if (typeof candidate !== "string" || !candidate) continue;
-    if (!paths.includes(candidate)) paths.push(candidate);
-  }
-  return paths;
-}
-
-// Use structured ACP command fields, never guessed text from a tool title.
-const BASH_CWD_FIELDS = ["Cwd", "cwd", "workdir", "workDir"];
-const BASH_INPUT_KEYS = new Set([...PERMISSION_COMMAND_FIELDS, ...BASH_CWD_FIELDS, "description", "Description", "timeout", "timeout_ms", "Timeout"]);
-const BASH_COMMAND_MAX = 8000;
-const BASH_CWD_MAX = 1024;
-const MAX_SHELL_PREVIEWS = 64;
-function exactDisplayText(value, limit, multiline = false) {
-  return typeof value === "string" && value.trim() !== "" && value.length <= limit &&
-    !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(multiline ? value.replaceAll("\n", "") : value);
-}
-
-function bashApproval(toolCall, sessionCwd) {
-  const raw = toolCall?.rawInput;
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  if (toolCall.content != null && (!Array.isArray(toolCall.content) || toolCall.content.length)) return null;
-  const isShellName = (value) => typeof value === "string" &&
-    /^(bash|shell|run_command|exec_command)$/i.test(value);
-  const namedShell = isShellName(toolCall.name) || isShellName(toolCall.title);
-  if (!(toolCall.kind === "execute" ||
-      ((toolCall.kind === "other" || !toolCall.kind) && namedShell))) return null;
-  const command = permissionCommand(raw);
-  if (!exactDisplayText(command, BASH_COMMAND_MAX, true) ||
-      Object.keys(raw).some((key) => !BASH_INPUT_KEYS.has(key)) ||
-      PERMISSION_COMMAND_FIELDS.some((key) => raw[key] != null && raw[key] !== command)) return null;
-  const explicitCwd = BASH_CWD_FIELDS.map((key) => raw[key]).find((value) => value != null);
-  if (BASH_CWD_FIELDS.some((key) => raw[key] != null && raw[key] !== explicitCwd)) return null;
-  const child = toolCall._meta?.["opencode/child-session"];
-  const locations = toolCall.locations;
-  if (locations != null && (!Array.isArray(locations) || locations.length > 1)) return null;
-  const location = locations?.[0]?.path;
-  if (location != null && (!exactDisplayText(location, BASH_CWD_MAX) || !location.startsWith("/"))) return null;
-  if (location != null && explicitCwd != null && explicitCwd !== location) return null;
-  const cwd = explicitCwd ?? location ?? (child ? null : sessionCwd);
-  // Do not guess what a relative workdir means.
-  if (!exactDisplayText(cwd, BASH_CWD_MAX) || !cwd.startsWith("/")) return null;
-  return {command, cwd};
-}
-
-// Conservative view of a tool call for the phone approval surface.
-export function summarizePermissionInput(toolCall, sessionCwd = null) {
-  const shell = bashApproval(toolCall, sessionCwd);
-  if (shell) return { unavailable: false, detail: "Bash command", shell };
-  const kind = typeof toolCall?.kind === "string" && toolCall.kind ? clamp(toolCall.kind, 60) : "unknown";
-  if (!PREVIEW_KINDS.has(kind)) {
-    return { unavailable: true, reason: `${kind} actions need terminal review` };
-  }
-  if (kind === "think") return { unavailable: false, detail: "kind: think" };
-  const paths = previewPaths(toolCall);
-  if (!paths.length) return { unavailable: true, reason: "No file path was provided" };
-  if (paths.length > DETAIL_PATHS) return { unavailable: true, reason: "Too many files to summarise" };
-  if (paths.some((p) => p.length > DETAIL_PATH_CHARS)) {
-    return { unavailable: true, reason: "A file path is too long to summarise" };
-  }
-  return { unavailable: false, detail: clamp(`kind: ${kind}\npaths: ${paths.join(", ")}`, DETAIL_CHARS) };
-}
-
-function permissionUnavailable(reason) {
-  return {
-    type: "progress",
-    toolId: PERMISSION_UNAVAILABLE_TOOL,
-    title: PERMISSION_UNAVAILABLE_TITLE,
-    status: clamp(reason || "Review this action in the Lucid terminal", 400),
-  };
-}
-
+const CHAT_VERSION = 2;
 const PROBE_TIMEOUT_MS = 500;
 const SOCKET_PROBE = Object.freeze({live:"live", dead:"dead", uncertain:"uncertain"});
 
@@ -178,7 +88,7 @@ export class PocketBridge {
     this.logBytes = 0;
     this.requests = new Map();
     this.pending = new Map();
-    this.shellPreviews = new Map();
+    this.toolInputSummaries = new Map();
     this.peers = new Set();
     this.socket = null;
     this.closed = false;
@@ -253,17 +163,12 @@ export class PocketBridge {
     if (params?.sessionId !== this.host.sessionId) return;
     const update = params.update;
     if (this.busy && ["tool_call", "tool_call_update"].includes(update?.sessionUpdate) &&
-        typeof update.toolCallId === "string" && update.toolCallId.length <= 128) {
-      const id = update.toolCallId;
-      if (update.sessionUpdate === "tool_call" || ["completed","failed"].includes(update.status)) {
-        this.shellPreviews.delete(id);
-      }
-      if (!["completed","failed"].includes(update.status) && update.rawInput != null) {
-        const shell = bashApproval(update, this.host.pocketSessionCwd);
-        this.shellPreviews.delete(id);
-        if (shell) {
-          this.shellPreviews.set(id, { shell, rawInput: update.rawInput, kind: update.kind, name: update.name });
-          if (this.shellPreviews.size > MAX_SHELL_PREVIEWS) this.shellPreviews.delete(this.shellPreviews.keys().next().value);
+        typeof update.toolCallId === "string") {
+      if (update.sessionUpdate === "tool_call") this.toolInputSummaries.delete(update.toolCallId);
+      if (update.rawInput) {
+        this.toolInputSummaries.set(update.toolCallId, summarizeRawInput(update.rawInput));
+        if (this.toolInputSummaries.size > MAX_LOG_EVENTS) {
+          this.toolInputSummaries.delete(this.toolInputSummaries.keys().next().value);
         }
       }
     }
@@ -272,14 +177,14 @@ export class PocketBridge {
   }
 
   mirrorPrompt(text, requestId) {
-    this.shellPreviews.clear();
+    this.toolInputSummaries.clear();
     this.activeTurnSeq = this.sequence + 1;
     this.emit({ type:"user", id:requestId, text:clamp(text,PROMPT_CHARS) });
   }
 
   mirrorDone(reason) {
     this.activeTurnSeq = null;
-    this.shellPreviews.clear();
+    this.toolInputSummaries.clear();
     this.emit({type:"done",reason:clamp(reason,90) || "end_turn"});
   }
 
@@ -339,7 +244,10 @@ export class PocketBridge {
           }
           // Identity check only: paneId/herdrSession are advertised in the
           // filename and describe, and any same-account peer can read them.
-          if (msg.op !== "hello" || msg.version !== 1 || !this.sessionMetadata ||
+          if (msg.op === "hello" && msg.version !== CHAT_VERSION) {
+            socket.end(json({type:"error",error:"protocol_version"})); return;
+          }
+          if (msg.op !== "hello" || !this.sessionMetadata ||
               msg.paneId !== this.sessionMetadata.paneId ||
               (this.sessionMetadata.herdrSession ?? "default") !== (msg.herdrSession ?? "default")) {
             socket.end(json({type:"error",error:"authentication_failed"})); return;
@@ -352,10 +260,12 @@ export class PocketBridge {
           const oldest = this.log[0]?.seq ?? this.sequence + 1;
           const same = msg.instance === this.instance && Number.isSafeInteger(msg.after) && msg.after >= oldest - 1 && msg.after <= this.sequence;
           const after = same ? msg.after : oldest - 1;
-          this.write(socket, { type: "hello", version: 1, paneId:this.sessionMetadata.paneId,
+          this.write(socket, { type: "hello", version: CHAT_VERSION, paneId:this.sessionMetadata.paneId,
             herdrSession:this.sessionMetadata.herdrSession ?? "default", instance: this.instance, reset: !same,
-            truncated: !same && oldest > 1, after, busy: this.busy, canCancelTurn: true, activeTurnSeq: this.activeTurnSeq ?? null,
-            pending: [...this.pending.values()].map((p) => p.view) });
+            truncated: !same && oldest > 1, after, busy: this.busy, canCancelTurn: true, activeTurnSeq: this.activeTurnSeq ?? null });
+          for (const {view} of this.pending.values()) {
+            if (!this.write(socket, {...view, type:"pendingPermission"})) return;
+          }
           for (const e of this.log) if (e.seq > after && !this.write(socket, e.line)) return;
           this.write(socket, {type: "synced", seq: this.sequence});
         } else if (this.socket === socket) {
@@ -396,51 +306,13 @@ export class PocketBridge {
   }
 
   permission(request, sharedId = null) {
-    const p = request.params;
-    if (!this.busy || p?.sessionId !== this.host.sessionId) return;
-    if (this.pending.size >= MAX_PENDING_PERMISSIONS) {
-      this.emit(permissionUnavailable("Too many approvals are pending"));
-      return;
-    }
-    const options = (Array.isArray(p.options) ? p.options : []).slice(0, 24)
-      .filter((item) => item && typeof item.optionId === "string" && item.optionId.length <= 128 &&
-        ["allow_once", "reject_once"].includes(item.kind))
-      .map((item) => ({ id: item.optionId, name: clamp(item.name, 160), kind: item.kind }));
-    if (!options.length) {
-      this.emit(permissionUnavailable("No one-time approval option was offered"));
-      return;
-    }
-    if (new Set(options.map(x => x.id)).size !== options.length) {
-      this.emit(permissionUnavailable("Duplicate approval options"));
-      return;
-    }
-    // Like the terminal, match earlier provided inputs by tool-call ID when
-    // the permission contains no input. Never override conflicting inputs.
-    const call = p.toolCall;
-    const prior = this.shellPreviews.get(call?.toolCallId);
-    const raw = call?.rawInput;
-    const inputMissing = raw == null || (typeof raw === "object" && !Array.isArray(raw) && Object.keys(raw).length === 0);
-    let preview = summarizePermissionInput(call, this.host.pocketSessionCwd);
-    if (preview.unavailable && prior && inputMissing) {
-      const recovered = bashApproval({
-        ...call, kind: call.kind || prior.kind, name: call.name || prior.name,
-        rawInput: prior.rawInput, locations: call.locations?.length ? call.locations : [{path:prior.shell.cwd}],
-      }, this.host.pocketSessionCwd);
-      if (recovered) preview = {unavailable:false, shell:recovered};
-    }
-    if (preview.unavailable) {
-      this.emit(permissionUnavailable(preview.reason));
-      return;
-    }
-    const id = sharedId;
-    const view = { type: "permission", permissionId: id,
-      title: preview.shell ? "Bash command" : clamp(p.toolCall?.title, 500) || "Tool permission",
-      detail: preview.shell ? "" : preview.detail,
-      options: preview.shell ? options.map(({id, kind}) => ({id, kind})) : options };
-    const pending = preview.shell ? { ...view, shell: preview.shell } : view;
-    this.pending.set(id, { view: pending });
-    // Keep the command and working directory out of the replay journal.
-    this.emit(pending, view);
+    const p = request?.params ?? {};
+    if (p.sessionId != null && p.sessionId !== this.host.sessionId) return;
+    const view = {type:"permission", permissionId:sharedId,
+      ...permissionView(p, this.toolInputSummaries.get(permissionToolCallId(p)))};
+    this.pending.set(sharedId, {view});
+    // Keep live prompt details out of replay, without changing the card.
+    this.emit(view, {type:"permission", permissionId:sharedId});
   }
 
   mirrorPermissionResolved(id,optionId,cancelled) {
@@ -454,6 +326,6 @@ export class PocketBridge {
     for (const socket of this.peers) socket.destroy();
     if (this.server?.listening) await new Promise((resolve) => this.server.close(resolve));
     this.pending.clear();
-    this.shellPreviews.clear();
+    this.toolInputSummaries.clear();
   }
 }

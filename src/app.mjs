@@ -1,5 +1,5 @@
 import { AgyStateWatcher, resolveAgyDataDir, saveAgyOrchestratorSettings } from "./acp/agy_state.mjs";
-import { autoApprovePermission } from "./acp/permissions.mjs";
+import { autoApprovePermission, permissionToolCallId, permissionView } from "./acp/permissions.mjs";
 import { HOST_POCKET_BUSY, HOST_SESSION_UNAVAILABLE, findConfigOption, mergeSessionMetadata } from "./acp/protocol.mjs";
 import { OrchestratorStreamClient } from "./acp/stream_client.mjs";
 import { buildSlashAutocompleteItems, executeLocalCommand, findLocalCommand } from "./app/commands.mjs";
@@ -28,7 +28,6 @@ import {
   maybeFlushPendingNativeBypass,
   openInitialSession,
   resolveModeId,
-  summarizeRawInput,
   switchSessionMode,
 } from "./app/session.mjs";
 import {
@@ -41,7 +40,6 @@ import {
 import { copyToClipboardOsc52, detectColorDepth } from "./term/ansi.mjs";
 import { InputParser } from "./term/input.mjs";
 import { TerminalRenderer } from "./term/renderer.mjs";
-import { sanitizeUntrustedText } from "./term/unicode.mjs";
 import { Composer } from "./ui/composer.mjs";
 import { WorkspaceFileIndex, buildPromptBlocks, formatBytes, tryReadClipboardImageAsync } from "./ui/files.mjs";
 import { isToolTerminalStatus } from "./ui/format.mjs";
@@ -471,32 +469,15 @@ export class LucidApp {
     if (this.permissionQueue.length === 0) return;
     const req = this.permissionQueue[0];
     const params = req.params || {};
-    const toolCallId = params.toolCall?.toolCallId || params.subject?.toolCall?.toolCallId;
-    const matchedTool = toolCallId ? this.toolMap.get(toolCallId) : null;
-    const clean = (val) => (val ? sanitizeUntrustedText(val) : val);
-    const detailPreview = clean(
-      matchedTool?.rawInputSummary || summarizeRawInput(params.toolCall?.rawInput) || "",
-    );
-
-    const cleanToolCall = params.toolCall && typeof params.toolCall === "object"
-      ? { ...params.toolCall, title: clean(params.toolCall.title) }
-      : params.toolCall;
-    const cleanOptions = Array.isArray(params.options)
-      ? params.options.map((opt) => (opt && typeof opt === "object" ? { ...opt, name: clean(opt.name) } : opt))
-      : params.options;
-    const cleanParams = {
-      ...params,
-      title: clean(params.title),
-      description: clean(params.description),
-      ...(cleanToolCall ? { toolCall: cleanToolCall } : {}),
-      ...(cleanOptions ? { options: cleanOptions } : {}),
-    };
+    const toolCallId = permissionToolCallId(params);
+    const view = permissionView(params, toolCallId ? this.toolMap.get(toolCallId)?.rawInputSummary : "");
 
     this.modal = {
       type: "permission",
       title: "Permission Approval",
-      params: cleanParams,
-      detailPreview,
+      params: { ...params, title:view.title, description:view.description,
+        options:view.options.map(({id, name, kind})=>({optionId:id, name, kind})) },
+      detailPreview: view.detail,
       selected: 0,
       req,
     };
