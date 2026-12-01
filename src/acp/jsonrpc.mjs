@@ -96,6 +96,17 @@ export class StdioJsonRpc extends EventEmitter {
     });
   }
 
+  abandonMethod(method) {
+    const dropped = [];
+    for (const [id, entry] of this.pending) {
+      if (entry.method === method) dropped.push([id, entry]);
+    }
+    for (const [id, entry] of dropped) {
+      this.pending.delete(id);
+      entry.reject(new Error(`ACP request "${method}" abandoned`));
+    }
+  }
+
   notify(method, params = undefined) {
     if (this.closed) return;
     const payload = { jsonrpc: "2.0", method };

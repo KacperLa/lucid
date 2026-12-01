@@ -205,6 +205,12 @@ export class AcpClient extends EventEmitter {
     this.rpc.notify("session/cancel", { sessionId });
   }
 
+  // Drop an in-flight session/prompt so a late result cannot complete a turn
+  // Lucid has already finished locally.
+  abandonPendingPrompt() {
+    this.rpc?.abandonMethod("session/prompt");
+  }
+
   async setConfigOption(sessionId, configId, value) {
     return this.rpc.request(
       "session/set_config_option",

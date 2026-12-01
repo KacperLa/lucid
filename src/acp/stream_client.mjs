@@ -299,6 +299,11 @@ export class OrchestratorStreamClient extends EventEmitter {
     if (this.child && this.child.exitCode === null && !this.child.killed) {
       return;
     }
+    // SIGINT sets `killed` without exiting when the agent traps the stop.
+    // Reap that process before spawning so its stdout cannot finish a later turn.
+    if (this.child && this.child.exitCode === null) {
+      await this.stopChild();
+    }
 
     this.stopping = false;
     this.needsRestart = false;
@@ -399,6 +404,12 @@ export class OrchestratorStreamClient extends EventEmitter {
         this.sessionId = res.conversation_id;
       }
       this.emitUsage(res.usage);
+      // A stop already asked this process to quit. A later SUCCESS/ERROR result
+      // is the agent noticing the interrupt, not a new outcome for the turn.
+      if (this.activeTurn?.cancelled) {
+        this.resolveActiveTurn({ stopReason: "cancelled" });
+        return;
+      }
       const status = String(res.status || "SUCCESS").toUpperCase();
       if (status === "ERROR") {
         this.rejectActiveTurn(new Error(res.error || "Orchestrator turn failed"));
@@ -575,25 +586,31 @@ export class OrchestratorStreamClient extends EventEmitter {
     } catch {
       // Ignore
     }
-    if (child.exitCode === null && !child.killed) {
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // Ignore
-      }
+    // `killed` only means a signal was delivered. A trapped SIGINT leaves the
+    // process running, and it still has to be stopped.
+    if (child.exitCode === null) {
       await new Promise((resolve) => {
+        let finished = false;
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          resolve();
+        };
         const timer = setTimeout(() => {
           try {
             if (child.exitCode === null) child.kill("SIGKILL");
           } catch {
             // Ignore
           }
-          resolve();
+          finish();
         }, killGraceMs);
-        child.once("exit", () => {
-          clearTimeout(timer);
-          resolve();
-        });
+        child.once("exit", finish);
+        try {
+          if (child.exitCode === null) child.kill("SIGTERM");
+        } catch {
+          finish();
+        }
       });
     }
   }

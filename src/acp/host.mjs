@@ -22,6 +22,23 @@ import { isAgyCommand, supportsNativeBypassFlag, withDangerouslySkipPermissions 
 const MAX_EVENT_LOG = 6000;
 const EMPTY_DETACHED_GRACE_MS = 4000;
 const COMPLETED_IDLE_TTL_MS = 24 * 60 * 60 * 1000;
+// After Pocket asks to stop, wait this long for the agent to finish the prompt.
+// Past that, end the turn locally so a wedged agent cannot block the session.
+export const POCKET_CANCEL_GRACE_MS = 3000;
+
+function createPocketTurn() {
+  let forceCancel = () => {};
+  const forced = new Promise((resolve) => {
+    forceCancel = () => resolve({ kind: "forced" });
+  });
+  return {
+    controller: new AbortController(),
+    cancelBackend: null,
+    graceTimer: null,
+    forced,
+    forceCancel,
+  };
+}
 
 function summarizeUpdateText(update) {
   if (!update || typeof update !== "object") return "";
@@ -82,6 +99,7 @@ export class SessionHost {
     this.busy = false;
     this.activePromptCount = 0;
     this.pocketTurn = null;
+    this.agentRecovery = null;
     this.turnStartedAt = 0;
     this.everSentPrompt = false;
     this.backgrounded = this.startBackgrounded;
@@ -900,11 +918,72 @@ export class SessionHost {
     turn.controller.abort();
     turn.cancelBackend?.();
     for (const id of this.pendingPermissions.keys()) this.resolveHostedPermission(id, undefined, true);
+    if (!turn.graceTimer) {
+      turn.graceTimer = setTimeout(() => {
+        turn.graceTimer = null;
+        if (this.shuttingDown) return;
+        turn.forceCancel();
+      }, POCKET_CANCEL_GRACE_MS);
+      turn.graceTimer.unref?.();
+    }
     return true;
   }
 
+  // The prompt never returned after session/cancel. Drop that request, restart
+  // the backend, and restore the session so the next turn has a live agent.
+  async recoverHungCancel(sessionId) {
+    if (this.shuttingDown) return;
+    if (this.orchestratorConfig) {
+      await this.orchestratorStream?.stopChild({ killGraceMs: 300 }).catch(() => {});
+      return;
+    }
+    const previous = this.acp;
+    previous?.abandonPendingPrompt?.();
+    await previous?.stop(null, { killGraceMs: 300 }).catch(() => {});
+    if (this.shuttingDown || this.acp !== previous) return;
+    const next = new AcpClient(this.launchSpec);
+    try {
+      await next.start();
+    } catch (err) {
+      await next.stop().catch(() => {});
+      throw err;
+    }
+    if (this.shuttingDown) {
+      await next.stop().catch(() => {});
+      return;
+    }
+    this.acp = next;
+    this.bindAcpEvents(next);
+    let restored = null;
+    if (sessionId && next.supportsSessionResume()) {
+      restored = await next.resumeSession(sessionId, this.cwd).catch(() => null);
+    }
+    if (!restored && sessionId && next.supportsSessionLoad()) {
+      this.suppressReplayEvents = true;
+      try {
+        restored = await next.loadSession(sessionId, this.cwd);
+      } catch {
+        restored = null;
+      } finally {
+        this.suppressReplayEvents = false;
+      }
+    }
+    if (!restored) {
+      try {
+        restored = await next.createSession(this.cwd, this.addDirs);
+      } catch {
+        restored = null;
+      }
+      if (restored?.sessionId) this.sessionId = restored.sessionId;
+    }
+    if (restored) this.captureSessionMeta(restored);
+    if (this.modeId && this.sessionId) {
+      await next.setMode(this.sessionId, this.modeId).catch(() => {});
+    }
+  }
+
   async runHostedPrompt(sessionId, blocks, meta) {
-    const turn = this.pocket ? { controller: new AbortController(), cancelBackend: null } : null;
+    const turn = this.pocket ? createPocketTurn() : null;
     if (turn) this.pocketTurn = turn;
     this.everSentPrompt = true;
     this.updatedAt = Date.now();
@@ -933,7 +1012,11 @@ export class SessionHost {
 
     let stopReason = "";
     let errorMessage = "";
+    let hungCancel = false;
     try {
+      if (this.agentRecovery) {
+        await this.agentRecovery.catch(() => {});
+      }
       if (this.bypassSwapPromise) {
         await this.bypassSwapPromise.catch(() => {});
       }
@@ -941,7 +1024,8 @@ export class SessionHost {
         stopReason = "cancelled";
         return;
       }
-      let result;
+      const acp = this.acp;
+      let backend;
       if (this.orchestratorConfig) {
         const stream = this.ensureOrchestratorStream();
         stream.configure({
@@ -953,16 +1037,40 @@ export class SessionHost {
         if (turn) turn.cancelBackend = () => {
           if (stream.activeTurn) stream.cancelTurn();
         };
-        result = await stream.sendPrompt(sessionId, blocks, turn?.controller.signal);
+        backend = stream.sendPrompt(sessionId, blocks, turn?.controller.signal);
       } else {
-        const acp = this.acp;
         if (turn) turn.cancelBackend = () => acp.cancelTurn(sessionId);
-        result = await acp.sendPrompt(sessionId, blocks);
+        backend = acp.sendPrompt(sessionId, blocks);
       }
-      stopReason = result?.stopReason || "end_turn";
+      const settled = backend.then(
+        (result) => ({ ok: true, result }),
+        (err) => ({ ok: false, err }),
+      );
+      const outcome = turn
+        ? await Promise.race([
+            settled.then((value) => ({ kind: "prompt", ...value })),
+            turn.forced,
+          ])
+        : { kind: "prompt", ...(await settled) };
+      if (outcome.kind === "forced") {
+        stopReason = "cancelled";
+        hungCancel = true;
+      } else if (!outcome.ok) {
+        // ACP agents often fail the prompt when interrupted. That is a stop,
+        // not a failed turn, once Pocket has asked to cancel.
+        if (turn?.controller.signal.aborted) stopReason = "cancelled";
+        else errorMessage = outcome.err?.message || String(outcome.err);
+      } else {
+        stopReason = outcome.result?.stopReason || "end_turn";
+      }
     } catch (err) {
-      errorMessage = err?.message || String(err);
+      if (turn?.controller.signal.aborted) stopReason = "cancelled";
+      else errorMessage = err?.message || String(err);
     } finally {
+      if (turn?.graceTimer) {
+        clearTimeout(turn.graceTimer);
+        turn.graceTimer = null;
+      }
       if (turn && this.pocketTurn === turn) {
         for (const id of this.pendingPermissions.keys()) this.resolveHostedPermission(id, undefined, true);
         this.pocketTurn = null;
@@ -986,6 +1094,17 @@ export class SessionHost {
       });
       this.pocket?.mirrorDone(errorMessage?"agent_error":stopReason);
       this.scheduleIdleCheck();
+      if (hungCancel && !this.shuttingDown) {
+        const recovery = this.recoverHungCancel(sessionId);
+        this.agentRecovery = recovery;
+        try {
+          await recovery;
+        } catch (err) {
+          this.pushEvent({ type: "notice", level: "error", text: err?.message || String(err) });
+        } finally {
+          if (this.agentRecovery === recovery) this.agentRecovery = null;
+        }
+      }
     }
   }
 
@@ -996,6 +1115,10 @@ export class SessionHost {
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
+    }
+    if (this.pocketTurn?.graceTimer) {
+      clearTimeout(this.pocketTurn.graceTimer);
+      this.pocketTurn.graceTimer = null;
     }
     if (this.metaDirtyTimer) {
       clearTimeout(this.metaDirtyTimer);
